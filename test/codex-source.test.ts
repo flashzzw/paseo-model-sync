@@ -173,6 +173,22 @@ describe("parseCodexModels", () => {
     }]);
   });
 
+  it("removes a leading run of display name segments, as magpie writes them", () => {
+    // Real cache shape: the description repeats the display name minus its last " · " segment.
+    expect(parseCodexModels({ models: [
+      { slug: "a", display_name: "GPT-6 Astra · Qiandao · 16Pmagpie", description: "GPT-6 Astra · Qiandao via magpie" },
+      { slug: "b", display_name: "GPT-6 Astra · Anyrouter", description: "GPT-6 Astra · Anyrouter via magpie" },
+      { slug: "c", display_name: "GLM-5.3 · routing group · 16Pmagpie", description: "GLM-5.3 · routing group via magpie" },
+    ] }).map((model) => model.description)).toEqual(["via magpie", "via magpie", "via magpie"]);
+  });
+
+  it("only strips display name segments at a word boundary", () => {
+    const [model] = parseCodexModels({ models: [{
+      slug: "example", display_name: "GPT-6 · Qiandao", description: "GPT-6X is different",
+    }] });
+    expect(model?.description).toBe("GPT-6X is different");
+  });
+
   it("omits descriptions that are empty after removing a display name prefix", () => {
     const [model] = parseCodexModels({ models: [{
       slug: "example",

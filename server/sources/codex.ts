@@ -76,6 +76,22 @@ export function parseCodexTopLevelModel(toml: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Drops the part of a description that repeats the display name. Magpie writes descriptions as the
+ * display name minus its last " · " segment followed by "via magpie", so try the full name first,
+ * then ever-shorter leading runs of its segments (at least one), stopping at a word boundary.
+ */
+function stripDisplayNamePrefix(description: string | undefined, displayName: string | undefined): string | undefined {
+  if (description === undefined || displayName === undefined) return description;
+  const segments = displayName.split(" · ");
+  for (let count = segments.length; count >= 1; count -= 1) {
+    const prefix = segments.slice(0, count).join(" · ");
+    const rest = description.slice(prefix.length);
+    if (description.startsWith(prefix) && (rest === "" || /^\s/.test(rest))) return rest.trimStart();
+  }
+  return description;
+}
+
 export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoModel[] {
   const parsed = CodexCacheSchema.safeParse(cache);
   if (!parsed.success) {
@@ -88,10 +104,7 @@ export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoMo
   return parsed.data.models
     .filter((model) => model.visibility === undefined || model.visibility === "list")
     .map((model) => {
-      const description = model.display_name !== undefined
-        && model.description?.startsWith(model.display_name)
-        ? model.description.slice(model.display_name.length).trimStart()
-        : model.description;
+      const description = stripDisplayNamePrefix(model.description, model.display_name);
       return {
         id: model.slug,
         label: model.display_name ?? model.slug,
