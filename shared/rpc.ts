@@ -2,10 +2,21 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { SYNC_PROVIDERS, SYNC_TARGETS } from "./settings";
 
+export const runtimeStatusSchema = z.object({
+  phase: z.enum(["idle", "waiting", "checking", "synced", "preview", "error", "paused"]),
+  sources: z.array(z.string()),
+  lastCheckedAt: z.string().optional(),
+  lastSyncedAt: z.string().optional(),
+  summary: z.string().optional(),
+  error: z.string().optional(),
+});
+export type ProviderRuntimeStatus = z.output<typeof runtimeStatusSchema>;
+
 const providerStatus = z.object({
   provider: z.enum(SYNC_PROVIDERS),
   enabled: z.boolean(),
   target: z.enum(SYNC_TARGETS),
+  runtime: runtimeStatusSchema.optional(),
 });
 
 /** Reports what the plugin would act on. Read-only: it never touches config. */
@@ -16,6 +27,7 @@ export const statusRpc = defineRpc({
     version: z.string(),
     dryRun: z.boolean(),
     autoSync: z.boolean(),
+    settingsError: z.string().optional(),
     providers: z.array(providerStatus),
   }),
 });

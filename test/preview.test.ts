@@ -63,23 +63,26 @@ describe("buildPreview", () => {
     expect(deps.readOwned).not.toHaveBeenCalled();
   });
 
-  it("skips Claude until step 4 without calling readers", async () => {
+  it("previews Claude through the normal readers with the additionalModels target", async () => {
     const deps = dependencies();
-    expect(await buildPreview(deps, { provider: "claude" })).toEqual({
+    const result = await buildPreview(deps, { provider: "claude" });
+    expect(previewRpc.output.parse(result)).toMatchObject({
       dryRun: true,
-      results: [{ status: "skipped", provider: "claude", reason: "第 4 步实现" }],
+      results: [{ status: "ok", provider: "claude", target: "additionalModels", added: ["example"] }],
     });
-    expect(deps.readSource).not.toHaveBeenCalled();
-    expect(deps.readCurrent).not.toHaveBeenCalled();
-    expect(deps.readOwned).not.toHaveBeenCalled();
+    expect(deps.readSource).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(deps.readCurrent).toHaveBeenCalledExactlyOnceWith("claude", "additionalModels");
+    expect(deps.readOwned).toHaveBeenCalledExactlyOnceWith("claude", "additionalModels");
   });
 
   it("previews every provider in settings order when none is selected", async () => {
-    const result = await buildPreview(dependencies(), {});
+    const deps = dependencies();
+    const result = await buildPreview(deps, {});
     expect(result.results.map(({ status, provider }) => ({ status, provider }))).toEqual([
-      { status: "skipped", provider: "claude" },
+      { status: "ok", provider: "claude" },
       { status: "ok", provider: "codex" },
     ]);
+    expect(deps.readSource.mock.calls).toEqual([["claude"], ["codex"]]);
     expect(previewRpc.output.safeParse(result).success).toBe(true);
   });
 

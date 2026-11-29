@@ -27,6 +27,38 @@ function lastOwned(deps: ReturnType<typeof dependencies>): string[] | undefined 
 }
 
 describe("runSync", () => {
+  it("reads dependencies after earlier queued work, using the latest dry-run setting", async () => {
+    const deps = dependencies();
+    let release!: () => void;
+    const hold = serialized(() => new Promise<void>(resolve => { release = resolve; }));
+    await Promise.resolve();
+    const resolveDeps = vi.fn(async () => deps);
+    const sync = runSync(resolveDeps, { provider: "codex" });
+    expect(resolveDeps).not.toHaveBeenCalled();
+    deps.preferences.dryRun = true;
+    release(); await hold;
+    expect((await sync).dryRun).toBe(true);
+    expect(deps.patchConfig).not.toHaveBeenCalled();
+    expect(deps.ownership.write).not.toHaveBeenCalled();
+  });
+
+  it("cancels before ownership or config changes when the execution guard closes", async () => {
+    const deps = dependencies();
+    const canWrite = vi.fn(async () => false);
+    expect((await runSync({...deps,canWrite},{provider:"codex"})).results[0]?.status).toBe("skipped");
+    expect(canWrite).toHaveBeenCalledWith("codex");
+    expect(deps.patchConfig).not.toHaveBeenCalled();
+    expect(deps.ownership.write).not.toHaveBeenCalled();
+  });
+
+  it("cancels a patch if settings change while the ownership intent is being written", async () => {
+    const deps = dependencies();
+    const canWrite = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    expect((await runSync({...deps,canWrite},{provider:"codex"})).results[0]?.status).toBe("skipped");
+    expect(deps.patchConfig).not.toHaveBeenCalled();
+    expect(lastOwned(deps)).toEqual(["example"]);
+  });
+
   it("reports a dry run without patching config or writing ownership", async () => {
     const deps = dependencies();
     deps.preferences.dryRun = true;
@@ -260,12 +292,24 @@ describe("runSync", () => {
     expect(deps.ownership.write).not.toHaveBeenCalled();
   });
 
-  it("reports providers in order, skipping Claude until step 4", async () => {
-    const result = await runSync(dependencies(), {});
+  it("syncs both providers in order with their configured targets", async () => {
+    const deps = dependencies();
+    const result = await runSync(deps, {});
     expect(result.results.map(({ provider, status }) => ({ provider, status }))).toEqual([
-      { provider: "claude", status: "skipped" }, { provider: "codex", status: "ok" },
+      { provider: "claude", status: "ok" }, { provider: "codex", status: "ok" },
     ]);
-    expect(result.results[0]).toHaveProperty("reason", "第 4 步实现");
+    expect(result.results[0]).toMatchObject({ target: "additionalModels", written: true });
+    expect(deps.readSource.mock.calls).toEqual([["claude"], ["codex"]]);
+    expect(deps.patchConfig.mock.calls).toEqual([
+      [{ providers: { claude: { additionalModels: [{ id: "example", label: "Example" }] } } }],
+      [{ providers: { codex: { models: [{ id: "example", label: "Example" }] } } }],
+    ]);
+    expect(deps.ownership.read.mock.calls).toEqual([["claude", "additionalModels"], ["codex", "models"]]);
+    expect(deps.ownership.write.mock.calls).toEqual([
+      ["claude", "additionalModels", ["example"]], ["claude", "additionalModels", ["example"]],
+      ["codex", "models", ["example"]], ["codex", "models", ["example"]],
+    ]);
+    expect(syncRpc.output.safeParse(result).success).toBe(true);
   });
 
   it("stops after a source read failure", async () => {

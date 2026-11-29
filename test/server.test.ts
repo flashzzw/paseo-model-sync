@@ -3,11 +3,13 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import contribute from "../index.server";
 import { createOwnershipStore, type OwnershipStore } from "../server/ownership";
+import { readClaudeSource } from "../server/sources/claude";
 import { readCodexSource } from "../server/sources/codex";
 import { previewRpc, statusRpc, syncRpc } from "../shared/rpc";
-import { modelSyncSettings, type ModelSyncPreferences } from "../shared/settings";
+import { modelSyncSettings, type ModelSyncPreferences, type SyncProvider } from "../shared/settings";
 
 vi.mock("node:os", () => ({ homedir: () => "/fixture" }));
+vi.mock("../server/sources/claude", () => ({ readClaudeSource: vi.fn() }));
 vi.mock("../server/sources/codex", () => ({ readCodexSource: vi.fn() }));
 vi.mock("../server/ownership", () => ({ createOwnershipStore: vi.fn() }));
 
@@ -24,6 +26,7 @@ type PreviewHandler = (
 function register(configValue: unknown, preferences: Partial<ModelSyncPreferences> = {}) {
   const handlers = new Map<string, PreviewHandler>();
   const settings = {
+    subscribe: vi.fn(() => vi.fn()),
     read: vi.fn().mockResolvedValue({
       status: "ready",
       revision: "fixture",
@@ -51,16 +54,22 @@ function register(configValue: unknown, preferences: Partial<ModelSyncPreference
     settings,
     handlers,
     server,
-    invoke: () => handler({ provider: "codex" }, { paseo: { config } } as unknown as PluginHandlerContext),
-    invokeSync: () => syncHandler({ provider: "codex" }, { paseo: { config } } as unknown as PluginHandlerContext),
+    invoke: (provider: SyncProvider = "codex") => handler({ provider }, { paseo: { config } } as unknown as PluginHandlerContext),
+    invokeSync: (provider: SyncProvider = "codex") => syncHandler({ provider }, { paseo: { config } } as unknown as PluginHandlerContext),
   };
 }
 
 beforeEach(() => {
   vi.stubEnv("PASEO_HOME", "");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
   vi.mocked(createOwnershipStore).mockReset().mockReturnValue(ownership);
   ownership.read.mockReset().mockResolvedValue(undefined);
   ownership.write.mockReset().mockResolvedValue(undefined);
+  vi.mocked(readClaudeSource).mockReset().mockResolvedValue({
+    ok: true,
+    models: [{ id: "claude-example", label: "Claude Example" }],
+    sources: ["/fixture/.claude/settings.json"],
+  });
   vi.mocked(readCodexSource).mockReset().mockResolvedValue({
     ok: true,
     models: [{ id: "example", label: "Example" }],
@@ -71,6 +80,25 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("preview server registration", () => {
+  it.each([
+    [undefined, "/fixture/.claude"],
+    ["", "/fixture/.claude"],
+    ["/fixture/custom-claude", "/fixture/custom-claude"],
+  ])("reads Claude from its configured directory: %s", async (value, expected) => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", value);
+    const harness = register({});
+    const result = await harness.invoke("claude");
+    expect(previewRpc.output.parse(result)).toMatchObject({
+      dryRun: true,
+      results: [{ status: "ok", provider: "claude", target: "additionalModels", added: ["claude-example"] }],
+    });
+    expect(readClaudeSource).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(readCodexSource).not.toHaveBeenCalled();
+    expect(ownership.read).toHaveBeenCalledExactlyOnceWith("claude", "additionalModels");
+    expect(harness.config.patch).not.toHaveBeenCalled();
+    expect(ownership.write).not.toHaveBeenCalled();
+  });
+
   it.each(["models", "additionalModels"] as const)("reads the configured %s target from the handler context", async (target) => {
     const otherTarget = target === "models" ? "additionalModels" : "models";
     const harness = register({ providers: { codex: {
@@ -170,6 +198,22 @@ describe("preview server registration", () => {
 });
 
 describe("sync server registration", () => {
+  it.each(["additionalModels", "models"] as const)("syncs Claude through the SDK into %s", async (target) => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "/fixture/custom-claude");
+    const harness = register({}, { claudeTarget: target, dryRun: false });
+    const expected = { providers: { claude: { [target]: [{ id: "claude-example", label: "Claude Example" }] } } };
+    harness.config.patch.mockResolvedValue({ requestId: "fixture", config: expected });
+    expect(syncRpc.output.parse(await harness.invokeSync("claude"))).toMatchObject({
+      dryRun: false, results: [{ status: "ok", provider: "claude", target, written: true }],
+    });
+    expect(readClaudeSource).toHaveBeenCalledExactlyOnceWith("/fixture/custom-claude");
+    expect(readCodexSource).not.toHaveBeenCalled();
+    expect(harness.config.patch).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(ownership.write.mock.calls).toEqual([
+      ["claude", target, ["claude-example"]], ["claude", target, ["claude-example"]],
+    ]);
+  });
+
   it("writes through the SDK patch and validates its returned config", async () => {
     const harness = register({ providers: { codex: { models: [{ id: "manual", label: "Manual" }] } } }, { dryRun: false });
     const expected = { providers: { codex: { models: [

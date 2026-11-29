@@ -1,0 +1,6 @@
+{
+  "model": "private-default-model",
+  "effortLevel": false,
+  "env": { "ANTHROPIC_AUTH_TOKEN": "fixture-token-do-not-leak" },
+  "modelPicker": { "options": [{ "model": 12345, "label": 67890 }] }
+}

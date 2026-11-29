@@ -22,10 +22,6 @@ export async function prepareProvider(deps: ModelReadDependencies, provider: Syn
   if (!deps.preferences[provider]) {
     return { status: "skipped", provider, reason: "已在设置中关闭" };
   }
-  if (provider === "claude") {
-    return { status: "skipped", provider, reason: "第 4 步实现" };
-  }
-
   let failure = "无法读取模型源";
   try {
     const source = await deps.readSource(provider);

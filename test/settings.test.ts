@@ -36,7 +36,7 @@ describe("status rpc", () => {
   it("returns a payload that satisfies its own output contract", () => {
     const status = buildStatus(modelSyncSettings.schema.parse({ codex: false }));
     expect(statusRpc.output.parse(status)).toEqual({
-      version: "0.1.0",
+      version: "0.2.0",
       dryRun: true,
       autoSync: false,
       providers: [

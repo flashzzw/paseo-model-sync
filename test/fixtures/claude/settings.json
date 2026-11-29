@@ -1,0 +1,24 @@
+{
+  "model": " provider/opus ",
+  "effortLevel": "xhigh",
+  "modelPicker": {
+    "options": [
+      { "model": " provider/extra ", "label": "Extra Model", "description": "Extra Model via fixture  " },
+      { "model": "provider/opus", "label": "Opus Fixture" },
+      { "model": "provider/extra", "label": "Ignored duplicate", "description": "Ignored duplicate description" },
+      { "model": "   ", "label": "Ignored blank" }
+    ]
+  },
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "fixture-token-do-not-leak",
+    "CLAUDE_CODE_MODEL_CAPABILITIES": "provider/*=effort,xhigh_effort,max_effort;provider/extra=-max_effort",
+    "ANTHROPIC_MODEL": " provider/opus ",
+    "ANTHROPIC_SMALL_FAST_MODEL": " provider/fast ",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL": "provider/fable",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "provider/opus",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "provider/sonnet",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "provider/haiku",
+    "UNRELATED_MODEL": "ignored-env-model"
+  },
+  "unrelated": { "secret": "ignored-top-level-metadata" }
+}

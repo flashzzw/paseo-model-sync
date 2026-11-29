@@ -15,6 +15,8 @@ export interface SyncDependencies extends Pick<ModelReadDependencies, "preferenc
   readConfig(): Promise<CurrentModelsConfig>;
   patchConfig(patch: ModelsConfigPatch): Promise<CurrentModelsConfig>;
   ownership: OwnershipStore;
+  /** Recheck settings/source generation at the write boundary for queued background work. */
+  canWrite?: (provider: SyncProvider) => Promise<boolean>;
   now?: () => Date;
 }
 
@@ -44,7 +46,9 @@ async function syncProviders(deps: SyncDependencies, input: RpcInput<typeof sync
     const nextOwned = ownedAfterSync(diff, owned);
     let failure = "无法更新模型所有权清单";
     try {
-      if (deps.preferences.dryRun) {
+      if (deps.canWrite && !await deps.canWrite(provider)) {
+        results.push({ status: "skipped", provider, reason: "设置或源文件已变化，已取消本次同步" });
+      } else if (deps.preferences.dryRun) {
         // Dry run writes nothing at all, not even an ownership repair.
         results.push({ ...result, written: false });
       } else if (!hasChanges(diff)) {
@@ -59,6 +63,10 @@ async function syncProviders(deps: SyncDependencies, input: RpcInput<typeof sync
         // are present in the current config. Manual (kept) ids are never claimed.
         const intent = [...new Set([...(owned ?? []), ...nextOwned])];
         if (!sameOwned(owned, intent)) await deps.ownership.write(provider, result.target, intent);
+        if (deps.canWrite && !await deps.canWrite(provider)) {
+          results.push({ status: "skipped", provider, reason: "设置或源文件已变化，已取消本次同步" });
+          continue;
+        }
         failure = "无法写入 Paseo 模型配置";
         const config = await deps.patchConfig({ providers: { [provider]: { [result.target]: diff.next } } });
         failure = "已写入但读回不一致";
@@ -90,6 +98,6 @@ export function serialized<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-export function runSync(deps: SyncDependencies, input: RpcInput<typeof syncRpc>): Promise<RpcOutput<typeof syncRpc>> {
-  return serialized(() => syncProviders(deps, input));
+export function runSync(deps: SyncDependencies | (() => Promise<SyncDependencies>), input: RpcInput<typeof syncRpc>): Promise<RpcOutput<typeof syncRpc>> {
+  return serialized(async () => syncProviders(typeof deps === "function" ? await deps() : deps, input));
 }

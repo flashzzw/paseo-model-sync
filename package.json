@@ -1,6 +1,6 @@
 {
   "name": "paseo-model-sync",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Paseo plugin: sync Claude Code and Codex model lists into Paseo's provider config.",
   "license": "MIT",
@@ -14,6 +14,8 @@
     "OVERVIEW.md",
     "README.md",
     "index.server.ts",
+    "index.client.tsx",
+    "client/",
     "server/",
     "shared/"
   ],
@@ -21,13 +23,27 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@getpaseo/client": "0.17.3"
+  },
   "devDependencies": {
-    "@getpaseo/client": "0.17.3",
     "@getpaseo/plugin": "0.17.3",
     "@getpaseo/protocol": "0.17.3",
     "@types/node": "^24.0.0",
+    "@types/react": "~19.2.0",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "@tanstack/react-query": "^5.0.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.0",
     "zod": "^4.4.3"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/flashzzw/paseo-model-sync.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flashzzw/paseo-model-sync/issues"
+  },
+  "homepage": "https://github.com/flashzzw/paseo-model-sync#readme"
 }
