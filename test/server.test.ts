@@ -187,6 +187,35 @@ describe("sync server registration", () => {
     ]);
   });
 
+  it("queues a preview RPC behind an in-flight sync RPC", async () => {
+    // Sol review P2, at the entry: the preview handler itself must join the sync queue.
+    const harness = register({}, { dryRun: false });
+    let releasePatch!: () => void;
+    let markStarted!: () => void;
+    const blocked = new Promise<void>((resolve) => { releasePatch = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    harness.config.patch.mockImplementation(async (patch: unknown) => {
+      markStarted();
+      await blocked;
+      harness.config.get.mockResolvedValue({ requestId: "fixture", config: patch });
+      return { requestId: "fixture", config: patch };
+    });
+
+    const sync = harness.invokeSync();
+    await started;
+    const preview = harness.invoke();
+    try {
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+      // Only the sync's own read so far; the preview has not touched config yet.
+      expect(harness.config.get).toHaveBeenCalledOnce();
+    } finally {
+      releasePatch();
+    }
+    await sync;
+    expect((await preview).results[0]).toMatchObject({ status: "ok", unchanged: ["example"] });
+    expect(harness.config.get).toHaveBeenCalledTimes(2);
+  });
+
   it("honors the default dry-run setting through the RPC handler", async () => {
     const harness = register({});
     expect(syncRpc.output.parse(await harness.invokeSync())).toMatchObject({
