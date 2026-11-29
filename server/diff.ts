@@ -1,0 +1,139 @@
+import type { PaseoModel } from "../shared/model";
+
+export type ModelDiff = {
+  added: string[];
+  removed: string[];
+  changed: { id: string; fields: string[] }[];
+  unchanged: string[];
+  kept: string[];
+  next: PaseoModel[];
+};
+
+/** True when two values are deeply equal. A missing key and an `undefined` key are equal. */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a === null || b === null) return false;
+  if (typeof a !== typeof b) return false;
+
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b)) return false;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  if (typeof a === "object" && typeof b === "object") {
+    const aObject = a as Record<string, unknown>;
+    const bObject = b as Record<string, unknown>;
+    const keys = new Set<string>([
+      ...Object.keys(aObject).filter((key) => aObject[key] !== undefined),
+      ...Object.keys(bObject).filter((key) => bObject[key] !== undefined),
+    ]);
+    for (const key of keys) {
+      if (!deepEqual(aObject[key], bObject[key])) return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+/** Top-level keys compared for an existing model. Order is stable and matches the field list. */
+function changedFields(current: PaseoModel, desired: PaseoModel): string[] {
+  const fields: string[] = [];
+  if (current.label !== desired.label) fields.push("label");
+  if (current.description !== desired.description) fields.push("description");
+  if (current.isDefault !== desired.isDefault) fields.push("isDefault");
+  if (!deepEqual(current.thinkingOptions, desired.thinkingOptions)) fields.push("thinkingOptions");
+  return fields;
+}
+
+/** A detached copy so callers never see `next` share mutable state with the inputs. */
+function cloneModel(model: PaseoModel): PaseoModel {
+  const copy: PaseoModel = { ...model };
+  if (model.thinkingOptions !== undefined) {
+    copy.thinkingOptions = model.thinkingOptions.map((option) => ({ ...option }));
+  }
+  return copy;
+}
+
+function assertUniqueIds(models: readonly PaseoModel[], side: string): void {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { id } of models) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  if (duplicates.size > 0) {
+    throw new Error(`${side}包含重复 id: ${JSON.stringify([...duplicates])}`);
+  }
+}
+
+export function diffModels(
+  current: PaseoModel[] | undefined,
+  desired: PaseoModel[],
+  owned: readonly string[] | undefined,
+): ModelDiff {
+  const currentModels = current ?? [];
+  assertUniqueIds(desired, "源模型");
+  assertUniqueIds(currentModels, "Paseo 当前配置");
+
+  const ownedIds = owned === undefined ? undefined : new Set(owned);
+  const desiredHasDefault = desired.some((model) => model.isDefault === true);
+  const desiredById = new Map(desired.map((model) => [model.id, model]));
+  const currentIds = new Set(currentModels.map((model) => model.id));
+  const added: string[] = [];
+  const removed: string[] = [];
+  const changed: { id: string; fields: string[] }[] = [];
+  const unchanged: string[] = [];
+  const kept: string[] = [];
+  const next: PaseoModel[] = [];
+  const defaultCleared: string[] = [];
+
+  for (const model of currentModels) {
+    const match = desiredById.get(model.id);
+    if (match !== undefined) {
+      const fields = changedFields(model, match);
+      if (fields.length === 0) {
+        unchanged.push(model.id);
+      } else {
+        changed.push({ id: model.id, fields });
+      }
+      next.push(cloneModel(match));
+      continue;
+    }
+
+    if (ownedIds !== undefined && ownedIds.has(model.id)) {
+      removed.push(model.id);
+      continue;
+    }
+
+    kept.push(model.id);
+    const copy = cloneModel(model);
+    if (desiredHasDefault && copy.isDefault !== undefined) {
+      delete copy.isDefault;
+      defaultCleared.push(model.id);
+    }
+    next.push(copy);
+  }
+
+  for (const model of desired) {
+    if (currentIds.has(model.id)) continue;
+    added.push(model.id);
+    next.push(cloneModel(model));
+  }
+
+  // A new desired default displaces the default on entries we left alone.
+  for (const id of defaultCleared) {
+    changed.push({ id, fields: ["isDefault"] });
+  }
+
+  return { added, removed, changed, unchanged, kept, next };
+}
+
+export function summarizeDiff(diff: ModelDiff): string {
+  return `新增 ${diff.added.length}，修改 ${diff.changed.length}，删除 ${diff.removed.length}，保留 ${diff.kept.length}，未变 ${diff.unchanged.length}`;
+}

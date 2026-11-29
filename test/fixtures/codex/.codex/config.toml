@@ -1,0 +1,5 @@
+# Hand-written fixture; no real user configuration.
+model = "codex-example" # only this top-level model sets the default
+
+[profiles.example]
+model = "codex-fallback"

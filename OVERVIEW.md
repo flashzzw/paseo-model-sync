@@ -1,36 +1,32 @@
-Model Sync keeps the Claude and Codex model pickers in Paseo in step with the models you have
-already configured for Claude Code and Codex on the daemon machine.
+Model Sync previews how Paseo's Codex model list differs from the local Codex model cache on the
+daemon machine. It reports added, changed, removed, unchanged, and retained model IDs without
+writing configuration. Claude synchronization and applying changes are planned for later steps.
 
 ## What it reads
 
 Everything is read from the daemon host, read only:
 
-- Claude Code: `~/.claude/settings.json`, the `modelPicker` list, the default `model`, and the
-  effort levels each model supports (`CLAUDE_CODE_MODEL_CAPABILITIES`).
 - Codex: `~/.codex/models_cache.json` (model list and reasoning levels) and the default `model` in
-  `~/.codex/config.toml`.
+  the optional `~/.codex/config.toml`, before the first TOML table.
+- Paseo: the current model list for the selected provider and target through its config API.
 
 It never reads credential files such as `~/.codex/auth.json`, and it never logs tokens, keys or
 passwords. Nothing is sent off the machine.
 
 ## What it writes
 
-Model entries in Paseo's own config, under `agents.providers.claude` and `agents.providers.codex`,
-through Paseo's config API. It never edits Claude Code or Codex configuration.
-
-- Claude: Paseo already lists the models named in `settings.json` (`model` and the
-  `ANTHROPIC_DEFAULT_*` variables). Model Sync only fills the gaps, such as extra `modelPicker`
-  models, their labels and their effort levels, as `additionalModels`, so Paseo's own list stays.
-- Codex: the cached model list with labels and reasoning levels.
-
-The plugin remembers which model IDs it wrote and only changes those. Entries you added by hand are
-left alone.
+This version writes nothing. Preview always returns a dry run. Ownership tracking is not yet
+implemented, so existing IDs absent from Codex are retained. Matching IDs are compared with the
+source values; when Codex supplies a default, retained entries lose their default flag in the
+proposed result only.
 
 ## Settings
 
-- Claude and Codex: sync each provider or not. Both on by default.
-- Dry run: report what would change without writing. On by default.
-- Auto sync: watch the source files and sync when they change. Off by default.
+- Claude and Codex: include each provider in previews or skip it. Both on by default; Claude
+  currently returns a skipped result.
+- Target: compare against `models` (Codex default) or `additionalModels` (Claude default).
+- Dry run: on by default. Previews stay read only even when this setting is off.
+- Auto sync: off by default and not implemented in this version.
 
 ## Limits
 

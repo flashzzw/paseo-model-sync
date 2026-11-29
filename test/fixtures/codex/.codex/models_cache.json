@@ -1,0 +1,22 @@
+{
+  "synthetic_fixture": true,
+  "models": [
+    {
+      "slug": "codex-example",
+      "display_name": "Codex Example",
+      "description": "A hand-written model fixture.",
+      "default_reasoning_level": "high",
+      "supported_reasoning_levels": [
+        { "effort": "low", "description": "Short reasoning" },
+        { "effort": "high", "description": "Long reasoning" },
+        { "effort": "xhigh", "description": "Extra reasoning" }
+      ],
+      "visibility": "list",
+      "ignored_metadata": { "synthetic": true }
+    },
+    { "slug": "codex-fallback", "description": "" },
+    { "slug": "codex-basic", "supported_reasoning_levels": [] },
+    { "slug": "codex-hidden", "visibility": "hide" },
+    { "slug": "codex-internal", "visibility": "internal" }
+  ]
+}
