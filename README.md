@@ -12,7 +12,7 @@ One way only: local tool config → Paseo.
 
 | Source (read only) | Target |
 | --- | --- |
-| `~/.claude/settings.json` (`modelPicker.options`, `model`, `effortLevel`, `env.CLAUDE_CODE_MODEL_CAPABILITIES`) | `agents.providers.claude.models` in `~/.paseo/config.json` |
+| `~/.claude/settings.json` (`modelPicker.options`, `model`, `env.CLAUDE_CODE_MODEL_CAPABILITIES`) | `agents.providers.claude.additionalModels` (fills gaps; Paseo already discovers `model` and `ANTHROPIC_DEFAULT_*`) |
 | `~/.codex/models_cache.json` (`models[]`), `~/.codex/config.toml` (`model`) | `agents.providers.codex.models` |
 
 Credentials (`auth.json`, tokens, passwords) are never read.
@@ -22,6 +22,8 @@ Credentials (`auth.json`, tokens, passwords) are never read.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `claude` / `codex` | `true` | Sync this provider |
+| `claudeTarget` | `additionalModels` | `models` replaces Paseo's Claude catalog instead |
+| `codexTarget` | `models` | `additionalModels` merges into the discovered catalog instead |
 | `dryRun` | `true` | Only report the diff, never write |
 | `autoSync` | `false` | Watch source files and sync on change |
 
@@ -33,10 +35,10 @@ npm run typecheck
 npm test
 ```
 
-Load locally by adding a directory plugin to `~/.paseo/config.json`:
+Load locally (plugins are trusted, unsandboxed code):
 
-```json
-"plugins": { "model-sync": { "source": "directory", "path": "/abs/path/to/paseo-model-sync", "enabled": true } }
+```sh
+paseo plugin install /abs/path/to/paseo-model-sync
+paseo plugin reload model-sync   # after source edits
+paseo plugin logs model-sync
 ```
-
-then `paseo reload`.

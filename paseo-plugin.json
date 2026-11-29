@@ -3,6 +3,6 @@
   "name": "Model Sync",
   "description": "Keep Paseo's Claude and Codex model lists in step with your local Claude Code and Codex configuration.",
   "requirements": {
-    "paseo": ">=0.17.0"
+    "paseo": ">=0.17.3"
   }
 }
