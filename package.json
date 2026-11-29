@@ -1,0 +1,32 @@
+{
+  "name": "paseo-model-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Paseo plugin: sync Claude Code and Codex model lists into Paseo's provider config.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "paseo",
+    "paseo-plugin"
+  ],
+  "files": [
+    "paseo-plugin.json",
+    "README.md",
+    "index.server.ts",
+    "server/",
+    "shared/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.17.3",
+    "@getpaseo/plugin": "0.17.3",
+    "@getpaseo/protocol": "0.17.3",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0",
+    "zod": "^4.4.3"
+  }
+}

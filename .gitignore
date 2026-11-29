@@ -1,0 +1,7 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.scratch/
+# Real config snapshots may hold credentials; tests use hand-written fixtures only.
+*.local.json
