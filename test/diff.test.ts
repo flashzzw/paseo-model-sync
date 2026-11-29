@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PaseoModel } from "../shared/model";
-import { diffModels, summarizeDiff, type ModelDiff } from "../server/diff";
+import { diffModels, ownedAfterSync, summarizeDiff, type ModelDiff } from "../server/diff";
 
 function ids(models: PaseoModel[]): string[] {
   return models.map((model) => model.id);
@@ -22,7 +22,7 @@ describe("diffModels", () => {
     ];
     const before = snapshot({ current, desired });
 
-    expect(() => diffModels(current, desired, undefined)).toThrow('源模型包含重复 id: ["a","b"]');
+    expect(() => diffModels(current, desired, undefined)).toThrow("源模型包含重复 id");
     expect({ current, desired }).toStrictEqual(before);
   });
 
@@ -34,7 +34,7 @@ describe("diffModels", () => {
       { id: "synced", label: "Second synced" },
     ];
     expect(() => diffModels(current, [{ id: "synced", label: "Synced" }], ["synced"]))
-      .toThrow('Paseo 当前配置包含重复 id: ["manual","synced"]');
+      .toThrow("Paseo 当前配置包含重复 id");
   });
 
   it("treats an explicit isDefault: false as equal to an absent flag", () => {
@@ -319,6 +319,31 @@ describe("diffModels", () => {
     expect(second.changed).toEqual([]);
     expect(second.unchanged).toEqual(["a", "c"]);
     expect(second.next).toEqual(first.next);
+  });
+});
+
+describe("ownedAfterSync", () => {
+  it("owns added, changed and unchanged source IDs but never a kept default or removed ID", () => {
+    const previouslyOwned = ["removed", "changed", "unchanged", "already-missing"];
+    const diff = diffModels([
+      { id: "manual", label: "Manual", isDefault: true },
+      { id: "removed", label: "Removed" },
+      { id: "changed", label: "Old label" },
+      { id: "unchanged", label: "Unchanged" },
+    ], [
+      { id: "changed", label: "New label" },
+      { id: "unchanged", label: "Unchanged" },
+      { id: "added", label: "Added", isDefault: true },
+    ], previouslyOwned);
+
+    expect(diff.changed).toContainEqual({ id: "manual", fields: ["isDefault"] });
+    expect(ownedAfterSync(diff, previouslyOwned)).toEqual(["changed", "unchanged", "added"]);
+    expect(previouslyOwned).toEqual(["removed", "changed", "unchanged", "already-missing"]);
+  });
+
+  it("starts ownership from the desired IDs on the first sync", () => {
+    const diff = diffModels([{ id: "manual", label: "Manual" }], [{ id: "new", label: "New" }], undefined);
+    expect(ownedAfterSync(diff, undefined)).toEqual(["new"]);
   });
 });
 

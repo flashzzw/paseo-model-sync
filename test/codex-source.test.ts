@@ -161,6 +161,50 @@ describe("parseCodexModels", () => {
     }]);
   });
 
+  it("removes a display name prefix and leading whitespace from descriptions", () => {
+    expect(parseCodexModels({ models: [{
+      slug: "example",
+      display_name: "Example Model",
+      description: "Example Model \t A useful description  ",
+    }] })).toEqual([{
+      id: "example",
+      label: "Example Model",
+      description: "A useful description  ",
+    }]);
+  });
+
+  it("omits descriptions that are empty after removing a display name prefix", () => {
+    const [model] = parseCodexModels({ models: [{
+      slug: "example",
+      display_name: "Example Model",
+      description: "Example Model \n  ",
+    }] });
+    expect(model).not.toHaveProperty("description");
+  });
+
+  it("preserves descriptions that do not start with the display name", () => {
+    expect(parseCodexModels({ models: [{
+      slug: "example",
+      display_name: "Example Model",
+      description: "Another description  ",
+    }] })).toEqual([{
+      id: "example",
+      label: "Example Model",
+      description: "Another description  ",
+    }]);
+  });
+
+  it("preserves descriptions when display_name is absent", () => {
+    expect(parseCodexModels({ models: [{
+      slug: "example",
+      description: "Example Model  description  ",
+    }] })).toEqual([{
+      id: "example",
+      label: "example",
+      description: "Example Model  description  ",
+    }]);
+  });
+
   it("accepts an empty model list", () => {
     expect(parseCodexModels({ models: [] })).toEqual([]);
   });

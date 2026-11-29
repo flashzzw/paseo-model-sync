@@ -15,7 +15,7 @@ export type SyncTarget = (typeof SYNC_TARGETS)[number];
 
 /**
  * Host-scoped: the source files live on the daemon's machine, so one choice per host.
- * `dryRun` defaults on until writing is proven safe (step 3); a sync then only reports a diff.
+ * `dryRun` defaults on; a sync reports configuration changes until explicitly enabled to write.
  * Claude defaults to `additionalModels` because Paseo already discovers the settings.json models;
  * Codex defaults to `models` because its cache is the complete list.
  */

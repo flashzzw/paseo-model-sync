@@ -39,7 +39,7 @@ describe("buildPreview", () => {
     expect(result.results[0]).not.toHaveProperty("next");
     expect(deps.readSource).toHaveBeenCalledExactlyOnceWith("codex");
     expect(deps.readCurrent).toHaveBeenCalledExactlyOnceWith("codex", "models");
-    expect(deps.readOwned).toHaveBeenCalledExactlyOnceWith("codex");
+    expect(deps.readOwned).toHaveBeenCalledExactlyOnceWith("codex", "models");
   });
 
   it("honors the configured target but stays dry-run even if the preference is false", async () => {
@@ -95,12 +95,16 @@ describe("buildPreview", () => {
     expect(deps.readOwned).not.toHaveBeenCalled();
   });
 
-  it.each(["readSource", "readCurrent", "readOwned"] as const)("reports a rejected %s as a provider error", async (reader) => {
+  it.each([
+    ["readSource", "无法读取模型源"],
+    ["readCurrent", '无法读取当前模型配置 (provider "codex" target "models")'],
+    ["readOwned", "无法读取模型所有权清单"],
+  ] as const)("reports a rejected %s as a provider error without leaking exception values", async (reader, error) => {
     const deps = dependencies();
     deps[reader].mockRejectedValue(new Error("Reader unavailable"));
     expect(await buildPreview(deps, { provider: "codex" })).toEqual({
       dryRun: true,
-      results: [{ status: "error", provider: "codex", error: "Reader unavailable" }],
+      results: [{ status: "error", provider: "codex", error }],
     });
   });
 
@@ -143,7 +147,7 @@ describe("buildPreview", () => {
     const result = await buildPreview(deps, { provider: "codex" });
     expect(previewRpc.output.parse(result)).toEqual({
       dryRun: true,
-      results: [{ status: "error", provider: "codex", error: '源模型包含重复 id: ["example"]' }],
+      results: [{ status: "error", provider: "codex", error: "源模型包含重复 id" }],
     });
   });
 
@@ -157,7 +161,7 @@ describe("buildPreview", () => {
     const result = await buildPreview(deps, { provider: "codex" });
     expect(previewRpc.output.parse(result)).toEqual({
       dryRun: true,
-      results: [{ status: "error", provider: "codex", error: 'Paseo 当前配置包含重复 id: ["manual"]' }],
+      results: [{ status: "error", provider: "codex", error: "Paseo 当前配置包含重复 id" }],
     });
   });
 });

@@ -1,4 +1,5 @@
 import type { PaseoModel } from "../shared/model";
+import { ModelSyncError } from "./errors";
 
 export type ModelDiff = {
   added: string[];
@@ -83,7 +84,7 @@ function assertUniqueIds(models: readonly PaseoModel[], side: string): void {
     seen.add(id);
   }
   if (duplicates.size > 0) {
-    throw new Error(`${side}包含重复 id: ${JSON.stringify([...duplicates])}`);
+    throw new ModelSyncError(`${side}包含重复 id`);
   }
 }
 
@@ -151,4 +152,23 @@ export function diffModels(
 
 export function summarizeDiff(diff: ModelDiff): string {
   return `新增 ${diff.added.length}，修改 ${diff.changed.length}，删除 ${diff.removed.length}，保留 ${diff.kept.length}，未变 ${diff.unchanged.length}`;
+}
+
+export function hasChanges(diff: ModelDiff): boolean {
+  return diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0;
+}
+
+/** Read-back must match the whole array, including order and any unexpected extra IDs. */
+export function sameModels(current: PaseoModel[] | undefined, desired: PaseoModel[]): boolean {
+  return current !== undefined && current.length === desired.length &&
+    current.every((model, index) => {
+      const other = desired[index]!;
+      return model.id === other.id && changedFields(model, other).length === 0;
+    });
+}
+
+export function ownedAfterSync(diff: ModelDiff, _previouslyOwned: readonly string[] | undefined): string[] {
+  // Rebuild from desired IDs. Even a kept default listed in `changed` remains user-owned.
+  const kept = new Set(diff.kept);
+  return diff.next.filter(({ id }) => !kept.has(id)).map(({ id }) => id);
 }

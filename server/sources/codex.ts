@@ -87,19 +87,25 @@ export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoMo
 
   return parsed.data.models
     .filter((model) => model.visibility === undefined || model.visibility === "list")
-    .map((model) => ({
-      id: model.slug,
-      label: model.display_name ?? model.slug,
-      ...(model.description ? { description: model.description } : {}),
-      ...(model.slug === defaultModel ? { isDefault: true } : {}),
-      ...(model.supported_reasoning_levels?.length ? {
-        thinkingOptions: model.supported_reasoning_levels.map(({ effort }) => ({
-          id: effort,
-          label: effortLabel(effort),
-          ...(effort === model.default_reasoning_level ? { isDefault: true } : {}),
-        })),
-      } : {}),
-    }));
+    .map((model) => {
+      const description = model.display_name !== undefined
+        && model.description?.startsWith(model.display_name)
+        ? model.description.slice(model.display_name.length).trimStart()
+        : model.description;
+      return {
+        id: model.slug,
+        label: model.display_name ?? model.slug,
+        ...(description ? { description } : {}),
+        ...(model.slug === defaultModel ? { isDefault: true } : {}),
+        ...(model.supported_reasoning_levels?.length ? {
+          thinkingOptions: model.supported_reasoning_levels.map(({ effort }) => ({
+            id: effort,
+            label: effortLabel(effort),
+            ...(effort === model.default_reasoning_level ? { isDefault: true } : {}),
+          })),
+        } : {}),
+      };
+    });
 }
 
 function errorCode(error: unknown): string {

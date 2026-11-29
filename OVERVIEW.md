@@ -1,6 +1,6 @@
-Model Sync previews how Paseo's Codex model list differs from the local Codex model cache on the
-daemon machine. It reports added, changed, removed, unchanged, and retained model IDs without
-writing configuration. Claude synchronization and applying changes are planned for later steps.
+Model Sync keeps Paseo's model pickers in step with the local Claude Code and Codex configuration
+on the daemon machine. Codex preview and manual synchronization are available now. Claude support
+is planned for step 4 and currently returns a skipped result.
 
 ## What it reads
 
@@ -9,23 +9,47 @@ Everything is read from the daemon host, read only:
 - Codex: `~/.codex/models_cache.json` (model list and reasoning levels) and the default `model` in
   the optional `~/.codex/config.toml`, before the first TOML table.
 - Paseo: the current model list for the selected provider and target through its config API.
+- Planned Claude support: `~/.claude/settings.json`, including `modelPicker.options`, the default
+  `model`, and supported effort levels from `CLAUDE_CODE_MODEL_CAPABILITIES`.
 
-It never reads credential files such as `~/.codex/auth.json`, and it never logs tokens, keys or
-passwords. Nothing is sent off the machine.
+It never reads credential files such as `~/.codex/auth.json`. Logs and errors do not include
+configuration values or credentials. Nothing is sent to an external service.
 
 ## What it writes
 
-This version writes nothing. Preview always returns a dry run. Ownership tracking is not yet
-implemented, so existing IDs absent from Codex are retained. Matching IDs are compared with the
-source values; when Codex supplies a default, retained entries lose their default flag in the
-proposed result only.
+Manual sync writes model entries through Paseo's config API. It never edits Claude Code or Codex
+configuration. Codex defaults to `models`, replacing the provider's catalog with the computed
+list, including retained hand-written entries. Labels, descriptions, model defaults and reasoning
+levels come from the source. A display name repeated at the start of a description is removed.
+
+The planned Claude target is `additionalModels`, filling gaps such as extra `modelPicker` models
+and reasoning levels while retaining Paseo's own discovery of `model` and `ANTHROPIC_DEFAULT_*`.
+
+Sync overwrites source-matched model entries, including display names you edited in Paseo, and
+removes previously synced IDs that disappear from the source. Hand-written IDs absent from the
+source are preserved. A hand-written entry with the same ID as a source model becomes managed by
+the plugin. A source default clears the default flag on retained entries to keep one default.
+
+Ownership is recorded separately for each provider and target in
+`$PASEO_HOME/plugin-data/model-sync/ownership.json`, falling back to
+`~/.paseo/plugin-data/model-sync/ownership.json` when `PASEO_HOME` is unset or empty. Missing
+ownership preserves existing IDs absent from the source; an invalid file stops the operation.
+The file is atomically replaced with permissions `0600`. It is updated after a config write only
+when Paseo's returned model list matches the proposed result. Errors after a write identify that
+the configuration has already been written.
+
+`model-sync.preview` always reports added, changed, removed, unchanged and retained IDs without
+writing. `model-sync.sync` uses the saved dry-run setting and reports whether config was written.
+`model-sync.status` reports the selected settings. These operations currently use plugin RPCs.
 
 ## Settings
 
-- Claude and Codex: include each provider in previews or skip it. Both on by default; Claude
+- Claude and Codex: include each provider in preview and sync or skip it. Both on by default; Claude
   currently returns a skipped result.
-- Target: compare against `models` (Codex default) or `additionalModels` (Claude default).
-- Dry run: on by default. Previews stay read only even when this setting is off.
+- Target: write to `models` (Codex default) or `additionalModels` (Claude default). Changing targets
+  leaves the old target untouched and uses a separate ownership record.
+- Dry run: on by default. While on, sync writes nothing at all. Turn it off to apply changed
+  model lists. Preview always stays read only, regardless of this setting.
 - Auto sync: off by default and not implemented in this version.
 
 ## Limits
