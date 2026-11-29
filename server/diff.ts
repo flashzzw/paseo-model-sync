@@ -41,13 +41,28 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+/** `isDefault: false` and an absent flag mean the same thing to Paseo. */
+function isDefaultFlag(value: { isDefault?: boolean }): boolean {
+  return value.isDefault === true;
+}
+
+function sameThinkingOptions(current: PaseoModel["thinkingOptions"], desired: PaseoModel["thinkingOptions"]): boolean {
+  if (current === undefined || desired === undefined) return current === desired;
+  if (current.length !== desired.length) return false;
+  return current.every((option, index) => {
+    const other = desired[index]!;
+    return deepEqual({ ...option, isDefault: undefined }, { ...other, isDefault: undefined }) &&
+      isDefaultFlag(option) === isDefaultFlag(other);
+  });
+}
+
 /** Top-level keys compared for an existing model. Order is stable and matches the field list. */
 function changedFields(current: PaseoModel, desired: PaseoModel): string[] {
   const fields: string[] = [];
   if (current.label !== desired.label) fields.push("label");
   if (current.description !== desired.description) fields.push("description");
-  if (current.isDefault !== desired.isDefault) fields.push("isDefault");
-  if (!deepEqual(current.thinkingOptions, desired.thinkingOptions)) fields.push("thinkingOptions");
+  if (isDefaultFlag(current) !== isDefaultFlag(desired)) fields.push("isDefault");
+  if (!sameThinkingOptions(current.thinkingOptions, desired.thinkingOptions)) fields.push("thinkingOptions");
   return fields;
 }
 
@@ -113,7 +128,7 @@ export function diffModels(
 
     kept.push(model.id);
     const copy = cloneModel(model);
-    if (desiredHasDefault && copy.isDefault !== undefined) {
+    if (desiredHasDefault && copy.isDefault === true) {
       delete copy.isDefault;
       defaultCleared.push(model.id);
     }

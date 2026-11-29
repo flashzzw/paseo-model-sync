@@ -37,6 +37,19 @@ describe("diffModels", () => {
       .toThrow('Paseo 当前配置包含重复 id: ["manual","synced"]');
   });
 
+  it("treats an explicit isDefault: false as equal to an absent flag", () => {
+    // Real Paseo configs (written by other tools) spell non-defaults as isDefault: false.
+    const current: PaseoModel[] = [
+      { id: "a", label: "A", isDefault: false, thinkingOptions: [{ id: "low", label: "Low", isDefault: false }] },
+    ];
+    const desired: PaseoModel[] = [{ id: "a", label: "A", thinkingOptions: [{ id: "low", label: "Low" }] }];
+
+    const diff = diffModels(current, desired, undefined);
+
+    expect(diff.changed).toEqual([]);
+    expect(diff.unchanged).toEqual(["a"]);
+  });
+
   it("appends new ids at the end in desired order and keeps existing positions", () => {
     const current: PaseoModel[] = [
       { id: "a", label: "A" },
@@ -224,16 +237,15 @@ describe("diffModels", () => {
     expect(diff.next.find((model) => model.id === "keep")?.isDefault).toBe(true);
   });
 
-  it("also removes an explicit false default flag from kept entries", () => {
+  it("leaves a kept entry with an explicit false default flag untouched", () => {
     const current: PaseoModel[] = [{ id: "keep", label: "Keep", isDefault: false }];
     const desired: PaseoModel[] = [{ id: "main", label: "Main", isDefault: true }];
 
     const diff = diffModels(current, desired, undefined);
 
     expect(diff.kept).toEqual(["keep"]);
-    expect(diff.changed).toEqual([{ id: "keep", fields: ["isDefault"] }]);
-    expect(diff.next[0]).not.toHaveProperty("isDefault");
-    expect(current[0]?.isDefault).toBe(false);
+    expect(diff.changed).toEqual([]);
+    expect(diff.next[0]).toStrictEqual({ id: "keep", label: "Keep", isDefault: false });
     const second = diffModels(diff.next, desired, undefined);
     expect(second.changed).toEqual([]);
     expect(second.next).toStrictEqual(diff.next);
