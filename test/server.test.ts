@@ -146,7 +146,7 @@ describe("preview server registration", () => {
       provider: "codex",
     });
     expect(result.results[0]).toEqual(expect.objectContaining({
-      error: expect.stringMatching(/provider "codex".*target "models"/),
+      error: expect.stringMatching(/codex \/ models/),
     }));
     expect(harness.config.patch).not.toHaveBeenCalled();
   });
@@ -160,7 +160,7 @@ describe("preview server registration", () => {
   it("rejects invalid settings before reading sources or config", async () => {
     const harness = register({});
     harness.settings.read.mockResolvedValue({ status: "invalid", revision: "fixture", error: "bad preferences" });
-    await expect(harness.invoke()).rejects.toThrow(/^model-sync settings are invalid$/);
+    await expect(harness.invoke()).rejects.toThrow(/^同步设置无效，请重新加载或重置设置$/);
     expect(readCodexSource).not.toHaveBeenCalled();
     expect(harness.config.get).not.toHaveBeenCalled();
     expect(harness.config.patch).not.toHaveBeenCalled();
@@ -169,9 +169,26 @@ describe("preview server registration", () => {
   it("does not expose settings backend exceptions", async () => {
     const harness = register({});
     harness.settings.read.mockRejectedValue(new Error("credential=fixture-secret"));
-    await expect(harness.invokeSync()).rejects.toThrow(/^model-sync settings are invalid$/);
+    await expect(harness.invokeSync()).rejects.toThrow(/^同步设置无效，请重新加载或重置设置$/);
     expect(harness.config.patch).not.toHaveBeenCalled();
     expect(ownership.write).not.toHaveBeenCalled();
+  });
+
+  it("reports settingsError in statusRpc instead of rejecting when settings are invalid", async () => {
+    const harness = register({});
+    harness.settings.read.mockResolvedValue({ status: "invalid", revision: "fixture", error: "secret=bad" });
+    const statusHandler = harness.handlers.get(statusRpc.name)!;
+    const result = await statusHandler({}, {} as unknown as PluginHandlerContext);
+    expect(statusRpc.output.parse(result)).toMatchObject({
+      dryRun: true,
+      autoSync: false,
+      settingsError: "同步设置无效，请重新加载或重置设置",
+      providers: [
+        { provider: "claude", enabled: false, target: "additionalModels" },
+        { provider: "codex", enabled: false, target: "models" },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain("secret=bad");
   });
 
   it("previews removals from the stored provider and target ownership without writing", async () => {

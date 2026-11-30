@@ -22,7 +22,7 @@ describe("diffModels", () => {
     ];
     const before = snapshot({ current, desired });
 
-    expect(() => diffModels(current, desired, undefined)).toThrow("源模型包含重复 id");
+    expect(() => diffModels(current, desired, undefined)).toThrow("源模型列表包含重复 ID");
     expect({ current, desired }).toStrictEqual(before);
   });
 
@@ -34,7 +34,7 @@ describe("diffModels", () => {
       { id: "synced", label: "Second synced" },
     ];
     expect(() => diffModels(current, [{ id: "synced", label: "Synced" }], ["synced"]))
-      .toThrow("Paseo 当前配置包含重复 id");
+      .toThrow("Paseo 当前配置包含重复 ID");
   });
 
   it("treats an explicit isDefault: false as equal to an absent flag", () => {
@@ -337,13 +337,13 @@ describe("ownedAfterSync", () => {
     ], previouslyOwned);
 
     expect(diff.changed).toContainEqual({ id: "manual", fields: ["isDefault"] });
-    expect(ownedAfterSync(diff, previouslyOwned)).toEqual(["changed", "unchanged", "added"]);
+    expect(ownedAfterSync(diff)).toEqual(["changed", "unchanged", "added"]);
     expect(previouslyOwned).toEqual(["removed", "changed", "unchanged", "already-missing"]);
   });
 
   it("starts ownership from the desired IDs on the first sync", () => {
     const diff = diffModels([{ id: "manual", label: "Manual" }], [{ id: "new", label: "New" }], undefined);
-    expect(ownedAfterSync(diff, undefined)).toEqual(["new"]);
+    expect(ownedAfterSync(diff)).toEqual(["new"]);
   });
 });
 
@@ -358,6 +358,6 @@ describe("summarizeDiff", () => {
       next: [],
     };
 
-    expect(summarizeDiff(diff)).toBe("新增 2，修改 1，删除 0，保留 3，未变 5");
+    expect(summarizeDiff(diff)).toBe("新增 2，更新 1，移除 0，保留 3，未变 5");
   });
 });

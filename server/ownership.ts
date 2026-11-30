@@ -3,11 +3,12 @@ import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { SyncProvider, SyncTarget } from "../shared/settings";
-import { ModelSyncError } from "./errors";
+import { isMissingFile, ModelSyncError } from "./errors";
 
 const OWNERSHIP_FILE = "ownership.json";
-const INVALID_FILE_ERROR = "Invalid ownership file";
-const INVALID_IDS_ERROR = "Invalid ownership model ids";
+const INVALID_FILE_ERROR = "同步记录文件无效";
+const INVALID_IDS_ERROR = "同步记录中的模型 ID 无效";
+const WRITE_ERROR = "无法写入同步记录文件";
 
 const OwnershipIdsSchema = z
   .array(z.string().min(1))
@@ -27,15 +28,6 @@ const OwnershipFileSchema = z.strictObject({
 });
 
 type OwnershipFile = z.output<typeof OwnershipFileSchema>;
-
-function isMissingFile(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === "ENOENT"
-  );
-}
 
 async function readOwnershipFile(dir: string): Promise<OwnershipFile | undefined> {
   let contents: string;
@@ -76,7 +68,7 @@ async function writeOwnershipFile(dir: string, file: OwnershipFile): Promise<voi
   } catch {
     if (handle) await handle.close().catch(() => undefined);
     if (created) await rm(temporary, { force: true }).catch(() => undefined);
-    throw new ModelSyncError("Unable to write ownership file");
+    throw new ModelSyncError(WRITE_ERROR);
   }
 }
 

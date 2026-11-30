@@ -13,6 +13,11 @@ export type SyncProvider = (typeof SYNC_PROVIDERS)[number];
 export const SYNC_TARGETS = ["additionalModels", "models"] as const;
 export type SyncTarget = (typeof SYNC_TARGETS)[number];
 
+export const DEFAULT_TARGETS: Readonly<Record<SyncProvider, SyncTarget>> = {
+  claude: "additionalModels",
+  codex: "models",
+};
+
 /**
  * Host-scoped: the source files live on the daemon's machine, so one choice per host.
  * `dryRun` defaults on; a sync reports configuration changes until explicitly enabled to write.
@@ -26,8 +31,8 @@ export const modelSyncSettings = defineSettings({
   schema: z.object({
     claude: z.boolean().default(true),
     codex: z.boolean().default(true),
-    claudeTarget: z.enum(SYNC_TARGETS).default("additionalModels"),
-    codexTarget: z.enum(SYNC_TARGETS).default("models"),
+    claudeTarget: z.enum(SYNC_TARGETS).default(DEFAULT_TARGETS.claude),
+    codexTarget: z.enum(SYNC_TARGETS).default(DEFAULT_TARGETS.codex),
     dryRun: z.boolean().default(true),
     autoSync: z.boolean().default(false),
   }),
@@ -41,4 +46,14 @@ export function enabledProviders(preferences: ModelSyncPreferences): SyncProvide
 
 export function targetFor(preferences: ModelSyncPreferences, provider: SyncProvider): SyncTarget {
   return provider === "claude" ? preferences.claudeTarget : preferences.codexTarget;
+}
+
+/** Stable signature for all settings that affect automatic sync behavior for a provider. */
+export function providerPreferenceKey(preferences: ModelSyncPreferences, provider: SyncProvider): string {
+  return JSON.stringify([
+    preferences.autoSync,
+    preferences[provider],
+    preferences.dryRun,
+    targetFor(preferences, provider),
+  ]);
 }

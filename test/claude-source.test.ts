@@ -215,12 +215,12 @@ describe("parseClaudeModels", () => {
     [{ modelPicker: { options: [{ model: "example", label: 12345 }] } }, "modelPicker.options.0.label"],
     [{ modelPicker: { options: [{ model: "example", description: false }] } }, "modelPicker.options.0.description"],
   ])("rejects invalid structure with a field path: %j", (value, path) => {
-    expect(() => parseClaudeModels(value)).toThrow(`Invalid Claude settings: ${path}:`);
+    expect(() => parseClaudeModels(value)).toThrow(`Claude 配置结构无效：${path}:`);
   });
 
   it("reports all invalid field paths without quoting any supplied values", () => {
     expect(() => parseClaudeModels({ model: 12345, effortLevel: false, env: { ANTHROPIC_AUTH_TOKEN: token } }))
-      .toThrow("Invalid Claude settings: model: Invalid input: expected string, received number; effortLevel: Invalid input: expected string, received boolean");
+      .toThrow("Claude 配置结构无效：model: Invalid input: expected string, received number; effortLevel: Invalid input: expected string, received boolean");
   });
 });
 
@@ -236,17 +236,17 @@ describe("readClaudeSource", () => {
 
   it("reports ENOENT for a missing file", async () => {
     const dir = join(fixtures, "claude-missing");
-    expect(await readClaudeSource(dir)).toEqual({ ok: false, error: `无法读取 ${join(dir, "settings.json")} (ENOENT)` });
+    expect(await readClaudeSource(dir)).toEqual({ ok: false, error: `${join(dir, "settings.json")}：无法读取（ENOENT）` });
     expect(readFile).toHaveBeenCalledExactlyOnceWith(join(dir, "settings.json"), "utf8");
   });
 
   it.each([
-    ["claude-invalid-json", "无效 JSON"],
-    ["claude-invalid-shape", "Invalid Claude settings: effortLevel:"],
+    ["claude-invalid-json", "JSON 格式无效"],
+    ["claude-invalid-shape", "Claude 配置结构无效：effortLevel:"],
   ])("reports %s without file contents or credentials", async (fixture, reason) => {
     const dir = join(fixtures, fixture);
     const result = await readClaudeSource(dir);
-    expect(result).toEqual({ ok: false, error: expect.stringContaining(`${join(dir, "settings.json")}: ${reason}`) });
+    expect(result).toEqual({ ok: false, error: expect.stringContaining(`${join(dir, "settings.json")}：${reason}`) });
     if (!result.ok) {
       for (const value of [token, "ANTHROPIC_AUTH_TOKEN", "invalid-fixture-json", "private-default-model", "12345", "67890"]) {
         expect(result.error).not.toContain(value);
@@ -261,6 +261,6 @@ describe("readClaudeSource", () => {
   it.each(["EACCES", undefined])("redacts read errors and reports only the file and code: %s", async (code) => {
     vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error(`private file contents: ${token}`), { code }));
     const dir = join(fixtures, "claude");
-    expect(await readClaudeSource(dir)).toEqual({ ok: false, error: `无法读取 ${join(dir, "settings.json")} (${code ?? "读取失败"})` });
+    expect(await readClaudeSource(dir)).toEqual({ ok: false, error: `${join(dir, "settings.json")}：无法读取（${code ?? "读取失败"}）` });
   });
 });

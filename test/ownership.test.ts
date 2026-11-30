@@ -63,7 +63,7 @@ describe("createOwnershipStore", () => {
         throw new Error("Expected ownership access to fail");
       } catch (error) {
         expect(error).toBeInstanceOf(Error);
-        expect((error as Error).message).toBe("Invalid ownership file");
+        expect((error as Error).message).toBe("同步记录文件无效");
       }
     }
 
@@ -85,14 +85,14 @@ describe("createOwnershipStore", () => {
     await writeFile(ownershipPath(dir), original, "utf8");
     const store = createOwnershipStore(dir);
 
-    await expect(store.read("codex", "models")).rejects.toThrow("Invalid ownership file");
+    await expect(store.read("codex", "models")).rejects.toThrow("同步记录文件无效");
     try {
       await store.read("codex", "models");
     } catch (error) {
-      expect((error as Error).message).toBe("Invalid ownership file");
+      expect((error as Error).message).toBe("同步记录文件无效");
     }
     await expect(store.write("codex", "models", ["replacement"])).rejects.toThrow(
-      "Invalid ownership file",
+      "同步记录文件无效",
     );
     await expect(readFile(ownershipPath(dir), "utf8")).resolves.toBe(original);
   });
@@ -160,7 +160,7 @@ describe("createOwnershipStore", () => {
     const original = await readFile(ownershipPath(dir), "utf8");
     vi.mocked(rename).mockRejectedValueOnce(new Error("private-file-contents"));
 
-    await expect(store.write("codex", "models", ["new"])).rejects.toThrow(/^Unable to write ownership file$/);
+    await expect(store.write("codex", "models", ["new"])).rejects.toThrow(/^无法写入同步记录文件$/);
     await expect(readFile(ownershipPath(dir), "utf8")).resolves.toBe(original);
     await expect(readdir(dir)).resolves.toEqual(["ownership.json"]);
   });
@@ -177,7 +177,7 @@ describe("createOwnershipStore", () => {
     const store = createOwnershipStore(dir);
 
     await expect(store.write("codex", "models", ids)).rejects.toThrow(
-      "Invalid ownership model ids",
+      "同步记录中的模型 ID 无效",
     );
     await expect(readOwnership(dir)).resolves.toEqual({
       version: 1,

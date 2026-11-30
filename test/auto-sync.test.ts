@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAutoSync, type AutoSyncDependencies } from "../server/auto-sync";
 import { modelSyncSettings, type SyncProvider } from "../shared/settings";
 import type { ModelSourceResult } from "../shared/model";
-import { runSync } from "../server/sync";
+import { runSync } from "../server/engine";
 import { readCurrentModels, type CurrentModelsConfig } from "../server/current";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -228,5 +228,34 @@ describe("automatic synchronization", () => {
     await h.advance();
     expect(h.deps.execute).not.toHaveBeenCalled();
     expect(h.callbacks.size).toBe(0);
+  });
+
+  it("records structured diff counts and clears stale summary/counts when paused", async () => {
+    const h = harness();
+    h.configure({ codex: false });
+    await h.advance();
+    expect(h.auto.status("claude")).toMatchObject({
+      phase: "preview",
+      counts: { added: 0, changed: 0, removed: 0, kept: 0, unchanged: 1 },
+    });
+
+    vi.mocked(h.deps.readSource).mockResolvedValue({ ok: true, models: [], sources: [] });
+    h.callbacks.get("claude")!();
+    await h.advance();
+    expect(h.auto.status("claude")).toMatchObject({
+      phase: "paused",
+      summary: undefined,
+      counts: undefined,
+      error: expect.stringContaining("为空"),
+    });
+  });
+
+  it("cancels an in-flight stability wait immediately on dispose", async () => {
+    const h = harness();
+    h.configure({ codex: false });
+    // Advance past debounce (1000ms) so check() enters the 250ms stability wait.
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(h.auto.dispose()).resolves.toBeUndefined();
+    expect(h.deps.execute).not.toHaveBeenCalled();
   });
 });

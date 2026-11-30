@@ -234,7 +234,7 @@ describe("parseCodexModels", () => {
     { models: [{ slug: "" }] },
     { models: [{ slug: "example", supported_reasoning_levels: [{ effort: 123 }] }] },
   ])("rejects malformed cache data with a clear error: %j", (value) => {
-    expect(() => parseCodexModels(value)).toThrow(/Invalid Codex models cache:/);
+    expect(() => parseCodexModels(value)).toThrow(/Codex 模型缓存结构无效：/);
   });
 
   it("identifies the path of an invalid field", () => {
@@ -263,7 +263,7 @@ describe("readCodexSource", () => {
 
   it.each([
     ["codex-missing", "ENOENT"],
-    ["codex-invalid-json", "无效 JSON"],
+    ["codex-invalid-json", "JSON 格式无效"],
     ["codex-invalid-shape", "models.0.slug"],
   ])("reports the cache filename on failure: %s", async (fixture, reason) => {
     const home = join(fixtures, fixture);

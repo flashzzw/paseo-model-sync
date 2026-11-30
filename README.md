@@ -1,186 +1,138 @@
 # paseo-model-sync
 
-Paseo plugin that keeps Paseo's **Claude** and **Codex** model lists in step with your local
-Claude Code and Codex configuration.
+A Paseo plugin that performs one-way synchronization from your local **Claude Code** and **Codex**
+configuration into Paseo's provider model catalogs.
 
-Choose Claude and/or Codex in **Settings → Plugins → Model Sync → Settings**. Preview and manual
-synchronization are available there and through `model-sync.preview` / `model-sync.sync`.
-Optional automatic synchronization runs on the daemon, even when the settings page is closed.
+Manage providers, preview diffs, sync manually, or enable daemon-side auto-sync from
+**Settings → Plugins → Model Sync → Sync Settings** (bilingual `en` / `zh-CN` UI) or via the
+`model-sync.status`, `model-sync.preview`, and `model-sync.sync` RPCs.
 
 ## Install
 
-With plugins enabled on your Paseo daemon:
+With plugins enabled on your Paseo daemon (`>= 0.17.3` on both daemon and client):
 
 ```sh
 paseo plugin install github:flashzzw/paseo-model-sync
 ```
 
-Git installation runs `npm ci --omit=dev --ignore-scripts` to install the locked runtime SDK
-dependencies. Open **Settings → Plugins → Model Sync** to choose providers and synchronization
-mode. Automatic synchronization starts disabled, and the default mode is preview only.
+Git installation runs `npm ci --omit=dev --ignore-scripts` to install locked runtime dependencies.
+New installations start with **Auto sync** off and **Sync mode** set to **Preview only** (`dryRun: true`).
 
-## Direction
+## Sync Direction
 
-One way only: local tool config → Paseo.
+Strictly one way: **local tool config → Paseo**. Source files are read only on the daemon host and
+are never edited.
 
-| Source (read only) | Target |
-| --- | --- |
-| `<CLAUDE_CONFIG_DIR>/settings.json`, falling back to `~/.claude/settings.json` (model picker, default model, model env fields and effort settings listed below) | `agents.providers.claude.additionalModels` (fills gaps in Paseo's own discovery) |
-| `~/.codex/models_cache.json` (`models[]`), `~/.codex/config.toml` (`model`) | `agents.providers.codex.models` |
+| Provider | Local source (read only) | Default Paseo target |
+| --- | --- | --- |
+| **Claude Code** | `<CLAUDE_CONFIG_DIR>/settings.json` (fallback: `~/.claude/settings.json`) | `agents.providers.claude.additionalModels` |
+| **Codex** | `~/.codex/models_cache.json` (`models[]`) + optional `~/.codex/config.toml` (`model`) | `agents.providers.codex.models` |
 
-The daemon's config API exposes these targets as `providers.<provider>.<target>`. The plugin
-reads source files on the daemon host, never edits them, and never opens tool credential files such
-as `auth.json`. For unattended operation it reads the same Paseo home's `paseo.pid` and
-`local-credential` to authenticate a local SDK connection, verifying the daemon identity before
-accessing config. No configuration is sent to an external service. Errors identify operations or
-invalid field paths without quoting configuration values, credentials, or raw SDK errors.
+The daemon config API exposes these targets as `providers.<provider>.<target>`.
 
-## Automatic synchronization
+### Privacy & Security
 
-The **Auto sync** switch enables background detection for the selected providers. **Preview only**
-keeps `dryRun=true`: both automatic and manual sync report differences without writing config or
-ownership. Select **Apply changes** to permit writes. Enabling automation never silently changes
-the mode. Existing settings survive the upgrade; a new installation starts with automation off
-and preview only. Deselecting a provider leaves its existing models and ownership untouched.
+- Never opens tool credential files (such as `~/.codex/auth.json`).
+- Ignores credential fields in Claude settings (such as `env.ANTHROPIC_AUTH_TOKEN`); no config values, credentials, or raw JSON/SDK parser errors are included in RPC outputs, logs, or UI errors.
+- Sends nothing to external services.
+- For background operation, authenticates to the local daemon using the same Paseo home's `paseo.pid` and `local-credential`, verifying daemon identity before accessing config.
 
-Each selected provider is checked when automation starts, when its target/mode changes, and when
-it is re-enabled. Parent-directory watches detect atomic file replacements, coalesce events for
-one second, and sample file metadata again after 250 ms before applying. A 30-second check also
-reattaches watches and catches missed events or directories created later. Only mapped model
-changes trigger sync; unrelated config changes do not cause repeated writes.
+## Settings UI
 
-Read/parse failures leave existing models intact, retry after 1, 3 and 10 seconds, then wait for
-the next event or periodic check. An empty model list pauses automatic application; use manual
-preview to inspect intentional removal of all source models before manually syncing. One
-provider's error does not prevent the other's work. The settings page shows each source path,
-latest check, latest successful synchronization, summary and error. Activity timestamps belong
-to the current plugin process and reset on reload/restart.
+Open **Settings → Plugins → Model Sync → Sync Settings**:
 
-Manual actions, preview and automatic writes share one queue. Settings are rechecked before work
-and at the write boundary. Turning automation/provider selection off cancels queued automatic
-work; an already issued atomic config patch may finish. Cleanup releases watches and timers.
-Reload and daemon restart restore automation from saved preferences without requiring the UI.
+- **Sync Overview**: Shows overall running state, **Auto sync** toggle, **Sync mode** (`Preview only` / `Apply changes`), quick actions (`Preview all` / `Sync now`), and manual refresh.
+- **Operation Results**: Dismissible per-provider cards showing outcome badges, structured diff chips (`+added`, `~updated`, `-removed`, `kept`, `unchanged`), and expandable model-level diffs with localized field names.
+- **Providers**: Unified cards for Claude Code and Codex with enable toggles, target metadata, phase badges, session timestamps, inline alerts, structured diff counts, selectable source paths, and per-provider Preview/Sync actions.
+- **Advanced**: Collapsible target configuration (`additionalModels` vs `models`) per provider.
+- **Invalid Settings Recovery**: Displays clear Reload and **Reset to defaults** actions if saved settings become invalid.
 
-Magpie must first update Claude's local settings or Codex's local model cache. This plugin does
-not fetch Magpie's remote catalog. Automatic connections require a local TCP/IPC listener and
-the daemon's local credential; connection failures are shown in provider status and retried.
+## Automatic Synchronization
 
-## Preview and sync
+- Enabling **Auto sync** watches selected providers' source files in the daemon—even when the settings page is closed—and restores saved preferences across plugin reloads and daemon restarts.
+- **Preview only** (`dryRun: true`) never writes config or ownership, even with Auto sync on; switch to **Apply changes** to permit writes. Toggling Auto sync never silently changes Sync mode.
+- Parent-directory watchers detect atomic file replacements, debounce for 1 s, and verify file metadata stability after 250 ms before applying. A 30 s periodic check reattaches watchers and catches missed events or newly created directories.
+- Only mapped model changes trigger sync; unrelated config edits do not cause redundant writes.
+- Read/parse failures keep existing Paseo models intact and retry after 1 s, 3 s, and 10 s.
+- An empty source model list pauses automatic application; use manual preview and sync for intentional full removal.
+- Preview, manual sync, and auto-sync share a single sequential queue per plugin instance. Settings are rechecked before work and again at the write boundary.
+- External catalog tools (such as Magpie) must first update Claude's local settings or Codex's local cache; this plugin does not query remote catalogs.
 
-Call `model-sync.preview` with `{ "provider": "claude" }`, `{ "provider": "codex" }`, or `{}` to report every provider.
-The result always has `dryRun: true`, even when the saved setting is false. Each provider reports
-an `ok` diff (added, removed, changed fields, unchanged, and kept IDs), `skipped`, or `error`.
-Disabled providers are skipped.
-Preview reads the actual ownership file to identify removals, and never writes either file.
+## Model Mapping & Ownership
 
-Call `model-sync.sync` with the same input to apply changes. Its top-level `dryRun` reflects the
-saved setting, which defaults to `true`. Each `ok` result contains the preview fields plus
-`written`, indicating whether the provider's configuration was patched successfully. Turn off
-`dryRun` in the plugin settings before applying a changed model list. All providers and sync
-calls execute sequentially to avoid overlapping read/patch/ownership updates.
+### Claude Code
 
-For a change, sync sends the complete proposed target array through `paseo.config.patch` because
-Paseo replaces arrays rather than merging them. It checks the returned config before finalizing
-ownership. A failed patch or mismatched read-back returns `error` and retains the ownership intent
-recorded before the patch; a read-back mismatch explicitly reports that the configuration has
-already been written. If saving the ownership file fails after a successful patch, the error
-also states that the config was written.
+- Reads only `settings.json` from `CLAUDE_CONFIG_DIR` (or `~/.claude` when unset/empty); does not read `settings.local.json` or provider launch env overrides.
+- Collects models from `modelPicker.options` (`model`, optional `label`, `description`), then top-level `model`, then string `env` fields in order:
+  - `ANTHROPIC_MODEL`
+  - `ANTHROPIC_SMALL_FAST_MODEL`
+  - `ANTHROPIC_DEFAULT_FABLE_MODEL`
+  - `ANTHROPIC_DEFAULT_OPUS_MODEL`
+  - `ANTHROPIC_DEFAULT_SONNET_MODEL`
+  - `ANTHROPIC_DEFAULT_HAIKU_MODEL`
+  - `CLAUDE_CODE_MODEL_CAPABILITIES` (capability rules)
+- IDs are trimmed and blank IDs are skipped; the first occurrence of each ID wins. Only trimmed top-level `model` sets `isDefault`.
+- Picker labels and descriptions are preserved verbatim; entries without a picker label fall back to the ID, and non-picker entries omit descriptions.
+- `CLAUDE_CODE_MODEL_CAPABILITIES` rules apply in order (exact selectors, trailing `*` prefix selectors, global segments, `-cap` disabling; `[1m]` suffix ignored). Explicit `effort` enables `low`/`medium`/`high`, while `xhigh_effort` and `max_effort` add `xhigh` and `max`. A supported `effortLevel` chooses the default (otherwise `high`). When `effort` is absent or disabled, `thinkingOptions` is omitted so Paseo supplies its defaults before merging.
+- Defaults to `additionalModels` to supplement Paseo's discovery. Targeting a nonempty `models` array skips Paseo's discovered catalog (existing `additionalModels` still overlay it).
 
-With `dryRun` on, sync writes nothing: neither config nor ownership. With it off and config
-already matching, sync returns `written: false` without patching, and only repairs or initializes
-the ownership file if needed.
+### Codex
 
-Ownership is recorded in two phases. Before patching, the file is updated to claim every source ID
-(plus IDs already owned); after a verified read-back it is narrowed to exactly the source IDs. If
-the final write fails, the file still covers every model the plugin wrote, so a later sync can
-remove them rather than mistaking them for hand-written entries. Preview and sync share one queue,
-so a preview never observes a half-finished sync. `model-sync.status` reports the saved provider,
-target, dry-run and auto-sync settings plus per-provider runtime state.
+- Reads visible entries from `~/.codex/models_cache.json` (IDs, display names, descriptions, and reasoning levels). If a description starts with its display name, that leading prefix and immediate whitespace are trimmed (omitted if empty); other descriptions are kept verbatim.
+- Scans the optional `~/.codex/config.toml` only for a single-line top-level `model` string before the first TOML table (missing `config.toml` leaves default unset).
 
-## Model mapping and ownership
+### Ownership Tracking
 
-Claude reads only `settings.json` from the plugin process's `CLAUDE_CONFIG_DIR`, or `~/.claude`
-when that variable is unset or empty; it does not read `settings.local.json` or consult provider
-launch environment overrides. Preview reports the actual source path. Paseo's own discovery can
-use a different path when a provider overrides the directory or the variable is explicitly empty.
-The plugin uses `modelPicker.options` (`model`,
-optional `label` and `description`), top-level `model` and `effortLevel`, and these string-valued
-`env` fields:
+- Stored in `$PASEO_HOME/plugin-data/model-sync/ownership.json` (fallback: `~/.paseo/plugin-data/model-sync/ownership.json`), grouped by provider and target, atomically replaced with permissions `0600`, containing no credentials.
+- Source models always overwrite matching Paseo entries (**display names edited in Paseo are overwritten on the next sync**). Previously owned IDs absent from the source are removed.
+- Hand-written IDs absent from the source are preserved and never claimed as owned (even if their `isDefault` flag is cleared for a source default). An existing entry sharing an ID with a source model becomes owned after a successful sync.
+- First runs (no ownership file or target entry) preserve all non-source IDs. An invalid ownership file halts preview and sync. Switching targets leaves the old target untouched with its own ownership record.
+- **Two-phase updates**: Before patching Paseo config via `paseo.config.patch` (full target array), ownership claims `previouslyOwned ∪ sourceIds`; after read-back verification confirms the written array matches, ownership narrows to `sourceIds`. Failures after a write explicitly report that config was already written.
 
-- `ANTHROPIC_MODEL`
-- `ANTHROPIC_SMALL_FAST_MODEL`
-- `ANTHROPIC_DEFAULT_FABLE_MODEL`
-- `ANTHROPIC_DEFAULT_OPUS_MODEL`
-- `ANTHROPIC_DEFAULT_SONNET_MODEL`
-- `ANTHROPIC_DEFAULT_HAIKU_MODEL`
-- `CLAUDE_CODE_MODEL_CAPABILITIES`
+## RPC Contracts
 
-Models are collected from the picker first, then the top-level default, then the model env fields
-in the order above. IDs are trimmed, blank IDs are skipped, and the first occurrence of each ID
-wins. Picker labels and descriptions are preserved verbatim, including descriptions that begin
-with the label. Entries without a picker label use the ID, which can replace a friendly built-in
-label in Paseo. Non-picker entries omit descriptions. Only the trimmed top-level `model` selects
-a default, including when that ID first appears in the picker.
+| RPC | Input | Behavior |
+| --- | --- | --- |
+| `model-sync.status` | `{}` | Returns plugin version, saved settings (or `settingsError` when invalid), and per-provider runtime state (`phase`, `sources`, `lastCheckedAt`, `lastSyncedAt`, `summary`, structured `counts`, `error`). |
+| `model-sync.preview` | `{ provider?: "claude" \| "codex" }` | Always read only (`dryRun: true`). Reads ownership to compute removals without writing either file. |
+| `model-sync.sync` | `{ provider?: "claude" \| "codex" }` | Applies changes sequentially when saved `dryRun` is `false`; writes nothing when `dryRun` is `true`. Each `ok` result includes `written: boolean`. |
 
-Claude defaults to `additionalModels` to supplement Paseo's discovery of the top-level and env
-models with extra picker models, display names, descriptions and effort settings. Paseo merges
-these entries by ID, retaining existing descriptions when the source omits them. Capability rules apply in order,
-with exact model selectors, trailing `*` prefix selectors, global segments and `-cap` disabling.
-Model matching ignores `[1m]` markers. Explicit `effort` enables low/medium/high; `xhigh_effort`
-and `max_effort` add xhigh and max respectively. A supported `effortLevel` selects the default;
-otherwise high is selected. If `effort` is absent or disabled, `thinkingOptions` is omitted. Before
-merging, Paseo fills it from the built-in model definition for recognized IDs, or low/medium/high/max
-with default high for custom IDs. Omitting it therefore does not disable thinking or preserve custom
-options in an existing `models` entry. These additions cover the fields Paseo does not discover
-itself, including xhigh and the custom max/default effort configuration.
-
-When Claude targets a nonempty `models` array, Paseo skips its discovered catalog, so omitted
-descriptions are not inherited from discovery. Any existing `additionalModels` still overlay that
-array. Switching targets does not clear the old array; its entries can continue to affect the picker.
-
-Credential fields such as `env.ANTHROPIC_AUTH_TOKEN` are ignored: their values are never extracted
-for synchronization or included in results, logs or errors. Invalid JSON reports only the file
-path and failure type; invalid structure reports field paths and validation messages without
-quoting values. A missing or invalid Claude settings file returns a provider error.
-
-The optional Codex config is scanned only for a single-line top-level `model` string before the
-first TOML table. No complete TOML parser is included. A missing cache or malformed cache returns
-an error that identifies the file. A missing `config.toml` leaves the default model unset.
-Visible cache entries supply IDs, display names and reasoning levels. When a description starts
-with its display name, that prefix and the whitespace immediately following it are removed; an
-empty result is omitted. Other descriptions are kept verbatim.
-
-The plugin's ownership file is `$PASEO_HOME/plugin-data/model-sync/ownership.json`, or
-`~/.paseo/plugin-data/model-sync/ownership.json` when `PASEO_HOME` is unset or empty. It has a
-version and model IDs grouped by provider and target; it contains no credentials. Writes use a
-temporary file in the same directory and an atomic rename, with file permissions `0600`.
-
-Models present in the source take the source's values. **Editing a synced display name in Paseo
-does not protect it: the next sync overwrites it from the source.** If a previously owned ID
-disappears from the source, sync removes it. Hand-written IDs absent from the source are retained
-and never added to ownership, even when their default flag must be cleared for a source default.
-An existing entry with the same ID as a source model is treated as that source model and becomes
-owned after a successful sync.
-
-Without an ownership file or a record for the selected provider/target, existing IDs absent from
-the source are all preserved. An invalid ownership file fails preview and sync instead of being
-treated as a first run. Changing targets uses that target's separate ownership record and leaves
-the old target untouched. The plugin never places ownership markers inside Paseo model entries.
-
-## Settings
+## Settings Reference
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `claude` / `codex` | `true` | Sync this provider |
+| `claude` / `codex` | `true` | Enable or skip each provider |
 | `claudeTarget` | `additionalModels` | `models` replaces Paseo's Claude catalog instead |
-| `codexTarget` | `models` | `additionalModels` merges into the discovered catalog instead |
-| `dryRun` | `true` | Report changes without writing config or ownership |
-| `autoSync` | `false` | Watch selected providers and synchronize according to `dryRun` |
+| `codexTarget` | `models` | `additionalModels` merges into Paseo's discovered catalog instead |
+| `dryRun` | `true` | Preview only; never writes Paseo config or ownership |
+| `autoSync` | `false` | Watch selected providers in the background according to `dryRun` |
 
-Requires Paseo 0.17.3 or later on both daemon and client for the settings screen. The Codex cache is maintained by Codex, so synchronization follows
-the last catalog Codex fetched. There is no reverse synchronization from Paseo to either tool.
+## Project Structure
 
-## Develop
+```text
+shared/                     # Shared schemas, model diff helpers, settings & RPC contracts
+server/
+  sources/                  # Read-only Claude Code & Codex parsers
+  engine.ts                 # Serialized queue, preview builder & two-phase sync executor
+  auto-sync.ts              # Background watcher, debounce/stability & retry state machine
+  file-monitor.ts           # Parent-directory watcher + 30 s periodic check
+  connection.ts             # Verified local Paseo daemon SDK connection
+  current.ts                # Current Paseo model array reader
+  diff.ts                   # Pure diff & ownership set computation
+  ownership.ts              # Atomic 0600 ownership persistence
+  errors.ts                 # Redacted error & safe JSON/Zod helpers
+  runtime.ts                # Path resolution, plugin version & status builders
+client/
+  messages.ts               # Bilingual translations (en / zh / zh-CN)
+  format.ts                 # Timestamp, tone, field & toast formatting helpers
+  use-model-sync.ts         # Settings/status/mutation controller hook
+  settings.tsx              # Main Paseo settings screen
+  components/               # Reusable UI primitives, provider cards & result cards
+index.server.ts             # Paseo server plugin entry
+index.client.tsx            # Paseo client plugin entry
+```
+
+## Development
 
 ```sh
 npm install
@@ -188,7 +140,7 @@ npm run typecheck
 npm test
 ```
 
-Load locally (plugins are trusted, unsandboxed code):
+Load locally (plugins run as trusted, unsandboxed code):
 
 ```sh
 paseo plugin install /abs/path/to/paseo-model-sync

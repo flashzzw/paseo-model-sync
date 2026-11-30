@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readCurrentModels, type CurrentModelsConfig } from "../server/current";
-import { runSync, serialized, type SyncDependencies } from "../server/sync";
+import { runSync, serialized, type SyncDependencies } from "../server/engine";
 import { syncRpc } from "../shared/rpc";
 import { modelSyncSettings } from "../shared/settings";
 
@@ -146,7 +146,7 @@ describe("runSync", () => {
     deps.patchConfig.mockResolvedValue(config);
     expect(await runSync(deps, { provider: "codex" })).toEqual({
       dryRun: false,
-      results: [{ status: "error", provider: "codex", error: "已写入但读回不一致" }],
+      results: [{ status: "error", provider: "codex", error: "配置已写入，但读回校验不一致" }],
     });
     expect(deps.patchConfig).toHaveBeenCalledOnce();
     // Only the pre-patch intent claim was written; the final record was not.
@@ -160,7 +160,7 @@ describe("runSync", () => {
     deps.patchConfig.mockResolvedValue({ providers: { codex: { models: [
       { id: "example", label: "Example" }, { id: "manual", label: "Manual" },
     ] } } });
-    expect((await runSync(deps, { provider: "codex" })).results[0]).toMatchObject({ status: "error", error: "已写入但读回不一致" });
+    expect((await runSync(deps, { provider: "codex" })).results[0]).toMatchObject({ status: "error", error: "配置已写入，但读回校验不一致" });
     // The intent claim never includes the manual entry.
     expect(deps.ownership.write).toHaveBeenCalledOnce();
     expect(lastOwned(deps)).toEqual(["example"]);
@@ -284,7 +284,7 @@ describe("runSync", () => {
   it.each(["claude", "codex"] as const)("skips disabled %s before any IO", async (provider) => {
     const deps = dependencies();
     deps.preferences[provider] = false;
-    expect((await runSync(deps, { provider })).results).toEqual([{ status: "skipped", provider, reason: "已在设置中关闭" }]);
+    expect((await runSync(deps, { provider })).results).toEqual([{ status: "skipped", provider, reason: "已在设置中停用" }]);
     expect(deps.readSource).not.toHaveBeenCalled();
     expect(deps.readConfig).not.toHaveBeenCalled();
     expect(deps.ownership.read).not.toHaveBeenCalled();
@@ -314,9 +314,9 @@ describe("runSync", () => {
 
   it("stops after a source read failure", async () => {
     const deps = dependencies();
-    deps.readSource.mockResolvedValue({ ok: false, error: "models_cache.json: 无效 JSON" });
+    deps.readSource.mockResolvedValue({ ok: false, error: "models_cache.json：JSON 格式无效" });
     expect((await runSync(deps, { provider: "codex" })).results[0]).toEqual({
-      provider: "codex", status: "error", error: "models_cache.json: 无效 JSON",
+      provider: "codex", status: "error", error: "models_cache.json：JSON 格式无效",
     });
     expect(deps.readConfig).not.toHaveBeenCalled();
     expect(deps.ownership.read).not.toHaveBeenCalled();
@@ -328,7 +328,7 @@ describe("runSync", () => {
     const deps = dependencies();
     deps.ownership.read.mockRejectedValue(new Error("corrupt: fixture-secret"));
     expect((await runSync(deps, { provider: "codex" })).results[0]).toEqual({
-      status: "error", provider: "codex", error: "无法读取模型所有权清单",
+      status: "error", provider: "codex", error: "无法读取同步记录文件",
     });
     expect(deps.patchConfig).not.toHaveBeenCalled();
     expect(deps.ownership.write).not.toHaveBeenCalled();
@@ -367,7 +367,7 @@ describe("runSync", () => {
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error("disk error: fixture-secret"));
     expect((await runSync(deps, { provider: "codex" })).results[0]).toEqual({
-      status: "error", provider: "codex", error: "已写入配置，但无法更新模型所有权清单",
+      status: "error", provider: "codex", error: "配置已写入，但更新同步记录文件失败",
     });
     expect(deps.patchConfig).toHaveBeenCalledOnce();
   });
@@ -376,7 +376,7 @@ describe("runSync", () => {
     const deps = dependencies();
     deps.ownership.write.mockRejectedValue(new Error("disk error: fixture-secret"));
     expect((await runSync(deps, { provider: "codex" })).results[0]).toEqual({
-      status: "error", provider: "codex", error: "无法更新模型所有权清单",
+      status: "error", provider: "codex", error: "无法更新同步记录文件",
     });
     expect(deps.patchConfig).not.toHaveBeenCalled();
   });

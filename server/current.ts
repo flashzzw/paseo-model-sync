@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { PaseoModelSchema, type PaseoModel } from "../shared/model";
 import type { SyncProvider, SyncTarget } from "../shared/settings";
-import { ModelSyncError } from "./errors";
+import { formatZodIssues, ModelSyncError } from "./errors";
 
 export type CurrentModelsConfig = {
   readonly providers?: Readonly<
@@ -20,10 +20,8 @@ export function readCurrentModels(
   const parsed = z.array(PaseoModelSchema).safeParse(configured);
   if (parsed.success) return parsed.data;
 
-  const issues = parsed.error.issues
-    .map((issue) => `${issue.path.length === 0 ? "<root>" : issue.path.join(".")}: ${issue.message}`)
-    .join("; ");
+  const issues = formatZodIssues(parsed.error.issues, "<root>");
   throw new ModelSyncError(
-    `Invalid current models for provider "${provider}" target "${target}": ${issues}`,
+    `Paseo 当前模型配置无效（${provider} / ${target}）：${issues}`,
   );
 }

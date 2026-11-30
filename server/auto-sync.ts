@@ -1,55 +1,105 @@
-import type { RpcOutput } from "@getpaseo/plugin";
 import type { ModelSourceResult } from "../shared/model";
-import type { ProviderRuntimeStatus, syncRpc } from "../shared/rpc";
-import { SYNC_PROVIDERS, targetFor, type ModelSyncPreferences, type SyncProvider } from "../shared/settings";
+import type { ProviderRuntimeStatus, SyncProviderResult } from "../shared/rpc";
+import {
+  providerPreferenceKey,
+  SYNC_PROVIDERS,
+  type ModelSyncPreferences,
+  type SyncProvider,
+} from "../shared/settings";
+import { diffCounts } from "./diff";
 import { sourceStamp, watchSourceFiles } from "./file-monitor";
 
-type Source = Extract<ModelSourceResult, { ok: true }>;
-type Result = RpcOutput<typeof syncRpc>["results"][number];
+type ValidSource = Extract<ModelSourceResult, { ok: true }>;
+
+const DEBOUNCE_MS = 1000;
+const STABILITY_CHECK_MS = 250;
+const RETRY_DELAYS_MS = [1000, 3000, 10_000] as const;
+
+const EMPTY_SOURCE_PAUSED_ERROR = "源模型列表为空，已暂停自动同步；请先手动预览确认";
+const AUTO_SYNC_FAILURE_ERROR = "自动同步执行失败，稍后将重试；请检查源文件和本机 Paseo 连接";
+
 export interface AutoSyncDependencies {
   readPreferences(): Promise<ModelSyncPreferences>;
   readSource(provider: SyncProvider): Promise<ModelSourceResult>;
   paths(provider: SyncProvider): string[];
-  execute(provider: SyncProvider, source: Source, preferences: ModelSyncPreferences, current: () => Promise<boolean>): Promise<Result>;
+  execute(
+    provider: SyncProvider,
+    source: ValidSource,
+    preferences: ModelSyncPreferences,
+    current: () => Promise<boolean>,
+  ): Promise<SyncProviderResult>;
   watch?: typeof watchSourceFiles;
   stamp?: typeof sourceStamp;
   now?: () => Date;
 }
 
-function preferenceKey(preferences: ModelSyncPreferences, provider: SyncProvider): string {
-  return JSON.stringify([preferences.autoSync, preferences[provider], preferences.dryRun, targetFor(preferences, provider)]);
+interface ProviderState {
+  status: ProviderRuntimeStatus;
+  generation: number;
+  key: string;
+  enabled: boolean;
+  fingerprint: string;
+  attempts: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+  cancelSleep: (() => void) | undefined;
+  stop: (() => void) | undefined;
+  running: Promise<void> | undefined;
 }
 
 /** Owns detection, coalescing, retries and cancellation; only execute may perform a write. */
 export function createAutoSync(deps: AutoSyncDependencies) {
   const stamp = deps.stamp ?? sourceStamp;
   const timestamp = () => (deps.now?.() ?? new Date()).toISOString();
-  const states = new Map(SYNC_PROVIDERS.map((provider) => [provider, {
-    status: { phase: "idle", sources: deps.paths(provider) } as ProviderRuntimeStatus,
-    generation: 0,
-    key: "",
-    enabled: false,
-    fingerprint: "",
-    attempts: 0,
-    timer: undefined as ReturnType<typeof setTimeout> | undefined,
-    stop: undefined as (() => void) | undefined,
-    running: undefined as Promise<void> | undefined,
-  }]));
+  const states = new Map<SyncProvider, ProviderState>(
+    SYNC_PROVIDERS.map((provider) => [provider, {
+      status: { phase: "idle", sources: deps.paths(provider) },
+      generation: 0,
+      key: "",
+      enabled: false,
+      fingerprint: "",
+      attempts: 0,
+      timer: undefined,
+      cancelSleep: undefined,
+      stop: undefined,
+      running: undefined,
+    }]),
+  );
   let disposed = false;
 
-  function schedule(provider: SyncProvider, delay = 1000, resetRetry = true) {
+  function setStatus(state: ProviderState, patch: Partial<ProviderRuntimeStatus>) {
+    state.status = { ...state.status, ...patch };
+  }
+
+  function waitForStability(state: ProviderState): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const finish = (completed: boolean) => {
+        clearTimeout(timer);
+        if (state.cancelSleep === cancel) state.cancelSleep = undefined;
+        resolve(completed);
+      };
+      const cancel = () => finish(false);
+      const timer = setTimeout(() => finish(true), STABILITY_CHECK_MS);
+      timer.unref();
+      state.cancelSleep = cancel;
+    });
+  }
+
+  function schedule(provider: SyncProvider, delay = DEBOUNCE_MS, resetRetry = true) {
     const state = states.get(provider)!;
     if (disposed || !state.enabled) return;
     state.generation++;
     if (resetRetry) state.attempts = 0;
     clearTimeout(state.timer);
+    state.cancelSleep?.();
     state.timer = setTimeout(() => {
       state.timer = undefined;
       const previous = state.running ?? Promise.resolve();
       const generation = state.generation;
       const run = previous.then(() => check(provider, generation));
       state.running = run;
-      void run.finally(() => { if (state.running === run) state.running = undefined; });
+      void run.finally(() => {
+        if (state.running === run) state.running = undefined;
+      });
     }, delay);
     state.timer.unref();
   }
@@ -58,37 +108,48 @@ export function createAutoSync(deps: AutoSyncDependencies) {
     const state = states.get(provider)!;
     const active = () => !disposed && state.enabled && state.generation === generation;
     if (!active()) return;
-    state.status = { ...state.status, phase: "checking", error: undefined };
+    setStatus(state, { phase: "checking", error: undefined });
     try {
       const preferences = await deps.readPreferences();
-      if (!active() || preferenceKey(preferences, provider) !== state.key) return;
+      if (!active() || providerPreferenceKey(preferences, provider) !== state.key) return;
       const before = await stamp(deps.paths(provider));
       const source = await deps.readSource(provider);
       // A short second sample also covers editors that truncate and rewrite in place.
-      await new Promise<void>((resolve) => setTimeout(resolve, 250));
-      if (!active()) return;
+      const settled = await waitForStability(state);
+      if (!settled || !active()) return;
       if (before !== await stamp(deps.paths(provider))) {
-        state.status.phase = "waiting";
+        setStatus(state, { phase: "waiting" });
         schedule(provider);
         return;
       }
-      state.status.lastCheckedAt = timestamp();
+
+      const checkedAt = timestamp();
+      setStatus(state, { lastCheckedAt: checkedAt });
       if (!source.ok) {
-        fail(provider, source.error);
+        fail(provider, source.error, checkedAt);
         return;
       }
       if (source.models.length === 0) {
-        state.status = { ...state.status, phase: "paused", error: "源模型列表为空，自动同步已暂停；请先手动预览确认" };
+        setStatus(state, {
+          phase: "paused",
+          summary: undefined,
+          counts: undefined,
+          error: EMPTY_SOURCE_PAUSED_ERROR,
+        });
         return;
       }
+
       const fingerprint = JSON.stringify(source.models);
       if (fingerprint === state.fingerprint) {
-        state.status.phase = preferences.dryRun ? "preview" : "synced";
+        setStatus(state, { phase: preferences.dryRun ? "preview" : "synced" });
         return;
       }
-      const current = async () => active() &&
-        preferenceKey(await deps.readPreferences(), provider) === state.key &&
-        before === await stamp(deps.paths(provider)) && active();
+
+      const current = async () =>
+        active() &&
+        providerPreferenceKey(await deps.readPreferences(), provider) === state.key &&
+        before === await stamp(deps.paths(provider)) &&
+        active();
       // A failed/cancelled execution may already have changed config or ownership. The earlier
       // successful source must not suppress recovery if the user restores that source later.
       state.fingerprint = "";
@@ -99,24 +160,29 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       } else if (result.status === "ok") {
         state.attempts = 0;
         state.fingerprint = fingerprint;
-        state.status = {
-          ...state.status, phase: preferences.dryRun ? "preview" : "synced", summary: result.summary,
-          error: undefined, ...(!preferences.dryRun ? { lastSyncedAt: timestamp() } : {}),
-        };
+        const syncedAt = timestamp();
+        setStatus(state, {
+          phase: preferences.dryRun ? "preview" : "synced",
+          summary: result.summary,
+          counts: diffCounts(result),
+          error: undefined,
+          ...(!preferences.dryRun ? { lastSyncedAt: syncedAt } : {}),
+        });
       } else {
-        state.status.phase = "waiting";
+        // Skipped while still active means the file stamp changed mid-execution; recheck cleanly.
+        setStatus(state, { phase: "waiting" });
         schedule(provider);
       }
     } catch {
-      if (active()) fail(provider, "自动同步失败，将重试；请检查源文件和本机 Paseo 连接");
+      if (active()) fail(provider, AUTO_SYNC_FAILURE_ERROR);
     }
   }
 
-  function fail(provider: SyncProvider, error: string) {
+  function fail(provider: SyncProvider, error: string, checkedAt = timestamp()) {
     const state = states.get(provider)!;
     state.fingerprint = "";
-    state.status = { ...state.status, phase: "error", error, lastCheckedAt: timestamp() };
-    const delay = [1000, 3000, 10_000][state.attempts++];
+    setStatus(state, { phase: "error", error, lastCheckedAt: checkedAt });
+    const delay = RETRY_DELAYS_MS[state.attempts++];
     if (delay !== undefined) schedule(provider, delay, false);
   }
 
@@ -125,40 +191,73 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       if (disposed) return;
       for (const provider of SYNC_PROVIDERS) {
         const state = states.get(provider)!;
-        const key = preferences ? preferenceKey(preferences, provider) : "invalid";
+        const key = preferences ? providerPreferenceKey(preferences, provider) : "invalid";
         if (state.key === key) continue;
         state.generation++;
         state.key = key;
         state.fingerprint = "";
-        state.enabled = !!preferences?.autoSync && !!preferences[provider];
+        state.enabled = Boolean(preferences?.autoSync && preferences[provider]);
         clearTimeout(state.timer);
+        state.timer = undefined;
+        state.cancelSleep?.();
         state.stop?.();
         state.stop = undefined;
-        state.status = { ...state.status, phase: state.enabled ? "waiting" : "idle", error: undefined, summary: undefined };
+        setStatus(state, {
+          phase: state.enabled ? "waiting" : "idle",
+          error: undefined,
+          summary: undefined,
+          counts: undefined,
+        });
         if (state.enabled) {
           state.stop = (deps.watch ?? watchSourceFiles)(deps.paths(provider), () => schedule(provider));
           schedule(provider);
         }
       }
     },
+
     status(provider: SyncProvider): ProviderRuntimeStatus {
-      return { ...states.get(provider)!.status, sources: [...deps.paths(provider)] };
+      const status = states.get(provider)!.status;
+      return {
+        ...status,
+        ...(status.counts ? { counts: { ...status.counts } } : {}),
+        sources: [...deps.paths(provider)],
+      };
     },
-    record(provider: SyncProvider, result: Result, dryRun: boolean) {
+
+    record(
+      provider: SyncProvider,
+      result: SyncProviderResult,
+      dryRun: boolean,
+      sourceFingerprint?: string,
+    ) {
       const state = states.get(provider)!;
-      if (!dryRun) state.fingerprint = "";
       if (result.status === "skipped") return;
-      state.status = result.status === "error"
-        ? { ...state.status, phase: "error", error: result.error, lastCheckedAt: timestamp() }
-        : { ...state.status, phase: dryRun ? "preview" : "synced", error: undefined, summary: result.summary,
-          lastCheckedAt: timestamp(), ...(!dryRun ? { lastSyncedAt: timestamp() } : {}) };
+      const at = timestamp();
+      if (result.status === "error") {
+        if (!dryRun) state.fingerprint = "";
+        setStatus(state, { phase: "error", error: result.error, lastCheckedAt: at });
+        return;
+      }
+      if (!dryRun) state.fingerprint = sourceFingerprint ?? "";
+      setStatus(state, {
+        phase: dryRun ? "preview" : "synced",
+        error: undefined,
+        summary: result.summary,
+        counts: diffCounts(result),
+        lastCheckedAt: at,
+        ...(!dryRun ? { lastSyncedAt: at } : {}),
+      });
     },
+
     async dispose() {
       disposed = true;
       for (const state of states.values()) {
         state.generation++;
         clearTimeout(state.timer);
+        state.timer = undefined;
+        state.cancelSleep?.();
         state.stop?.();
+        state.stop = undefined;
       }
       await Promise.allSettled([...states.values()].map((state) => state.running));
     },

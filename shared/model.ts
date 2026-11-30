@@ -18,6 +18,34 @@ export const PaseoModelSchema = z.object({
 export type PaseoModel = z.output<typeof PaseoModelSchema>;
 export type PaseoThinkingOption = z.output<typeof PaseoThinkingOptionSchema>;
 
+export const MODEL_DIFF_FIELDS = ["label", "description", "isDefault", "thinkingOptions"] as const;
+export type ModelDiffField = (typeof MODEL_DIFF_FIELDS)[number];
+
+export const DiffCountsSchema = z.object({
+  added: z.number().int().nonnegative(),
+  changed: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+  kept: z.number().int().nonnegative(),
+  unchanged: z.number().int().nonnegative(),
+});
+export type DiffCounts = z.output<typeof DiffCountsSchema>;
+
+export function diffCounts(diff: {
+  added: readonly unknown[];
+  changed: readonly unknown[];
+  removed: readonly unknown[];
+  kept: readonly unknown[];
+  unchanged: readonly unknown[];
+}): DiffCounts {
+  return {
+    added: diff.added.length,
+    changed: diff.changed.length,
+    removed: diff.removed.length,
+    kept: diff.kept.length,
+    unchanged: diff.unchanged.length,
+  };
+}
+
 export type ModelSourceResult =
   | { ok: true; models: PaseoModel[]; sources: string[] }
   | { ok: false; error: string };

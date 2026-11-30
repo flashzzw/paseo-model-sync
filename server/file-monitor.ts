@@ -1,6 +1,9 @@
 import { watch, type FSWatcher } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import { isMissingFile } from "./errors";
+
+const WATCH_REATTACH_INTERVAL_MS = 30_000;
 
 /** Metadata only: never cache or log source contents, which may contain credentials. */
 export async function sourceStamp(paths: string[]): Promise<string> {
@@ -9,8 +12,8 @@ export async function sourceStamp(paths: string[]): Promise<string> {
       const info = await stat(path, { bigint: true });
       return [info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String);
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") return "missing";
-      throw new Error("无法检查模型源文件");
+      if (isMissingFile(error)) return "missing";
+      throw new Error("无法检查模型源文件状态");
     }
   })));
 }
@@ -24,6 +27,7 @@ export function watchSourceFiles(paths: string[], changed: () => void): () => vo
     names.add(basename(path));
     directories.set(directory, names);
   }
+
   const watchers = new Map<string, FSWatcher>();
   const attach = () => {
     for (const [directory, names] of directories) {
@@ -43,6 +47,7 @@ export function watchSourceFiles(paths: string[], changed: () => void): () => vo
       }
     }
   };
+
   attach();
   const periodic = setInterval(() => {
     // Reattach even apparently healthy watchers: a renamed parent can otherwise strand one.
@@ -50,8 +55,9 @@ export function watchSourceFiles(paths: string[], changed: () => void): () => vo
     watchers.clear();
     attach();
     changed();
-  }, 30_000);
+  }, WATCH_REATTACH_INTERVAL_MS);
   periodic.unref();
+
   return () => {
     clearInterval(periodic);
     for (const watcher of watchers.values()) watcher.close();

@@ -46,7 +46,7 @@ describe("readCurrentModels", () => {
     };
 
     expect(() => readCurrentModels(config, "codex", "models")).toThrow(
-      'Invalid current models for provider "codex" target "models": 0.thinkingOptions.0.label:',
+      "Paseo 当前模型配置无效（codex / models）：0.thinkingOptions.0.label:",
     );
 
     try {

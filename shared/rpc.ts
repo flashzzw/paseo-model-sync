@@ -1,18 +1,31 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, type RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
+import { DiffCountsSchema } from "./model";
 import { SYNC_PROVIDERS, SYNC_TARGETS } from "./settings";
 
+export const RUNTIME_PHASES = [
+  "idle",
+  "waiting",
+  "checking",
+  "synced",
+  "preview",
+  "error",
+  "paused",
+] as const;
+export type RuntimePhase = (typeof RUNTIME_PHASES)[number];
+
 export const runtimeStatusSchema = z.object({
-  phase: z.enum(["idle", "waiting", "checking", "synced", "preview", "error", "paused"]),
+  phase: z.enum(RUNTIME_PHASES),
   sources: z.array(z.string()),
   lastCheckedAt: z.string().optional(),
   lastSyncedAt: z.string().optional(),
   summary: z.string().optional(),
+  counts: DiffCountsSchema.optional(),
   error: z.string().optional(),
 });
 export type ProviderRuntimeStatus = z.output<typeof runtimeStatusSchema>;
 
-const providerStatus = z.object({
+const providerStatusSchema = z.object({
   provider: z.enum(SYNC_PROVIDERS),
   enabled: z.boolean(),
   target: z.enum(SYNC_TARGETS),
@@ -28,11 +41,11 @@ export const statusRpc = defineRpc({
     dryRun: z.boolean(),
     autoSync: z.boolean(),
     settingsError: z.string().optional(),
-    providers: z.array(providerStatus),
+    providers: z.array(providerStatusSchema),
   }),
 });
 
-const previewOk = z.object({
+const previewOkSchema = z.object({
   status: z.literal("ok"),
   provider: z.enum(SYNC_PROVIDERS),
   target: z.enum(SYNC_TARGETS),
@@ -44,38 +57,49 @@ const previewOk = z.object({
   unchanged: z.array(z.string()),
   kept: z.array(z.string()),
 });
-const skipped = z.object({
+
+const skippedSchema = z.object({
   status: z.literal("skipped"),
   provider: z.enum(SYNC_PROVIDERS),
   reason: z.string(),
 });
-const error = z.object({
+
+const errorSchema = z.object({
   status: z.literal("error"),
   provider: z.enum(SYNC_PROVIDERS),
   error: z.string(),
 });
-const providerInput = z.object({ provider: z.enum(SYNC_PROVIDERS).optional() });
+
+const providerInputSchema = z.object({
+  provider: z.enum(SYNC_PROVIDERS).optional(),
+});
 
 /** Computes a preview only, regardless of the saved dryRun setting. */
 export const previewRpc = defineRpc({
   name: "model-sync.preview",
-  input: providerInput,
+  input: providerInputSchema,
   output: z.object({
     dryRun: z.literal(true),
-    results: z.array(z.discriminatedUnion("status", [previewOk, skipped, error])),
+    results: z.array(z.discriminatedUnion("status", [previewOkSchema, skippedSchema, errorSchema])),
   }),
 });
 
 /** Applies the full diff unless the saved dryRun setting is on. */
 export const syncRpc = defineRpc({
   name: "model-sync.sync",
-  input: providerInput,
+  input: providerInputSchema,
   output: z.object({
     dryRun: z.boolean(),
     results: z.array(z.discriminatedUnion("status", [
-      previewOk.extend({ written: z.boolean() }),
-      skipped,
-      error,
+      previewOkSchema.extend({ written: z.boolean() }),
+      skippedSchema,
+      errorSchema,
     ])),
   }),
 });
+
+export type StatusOutput = RpcOutput<typeof statusRpc>;
+export type PreviewOutput = RpcOutput<typeof previewRpc>;
+export type SyncOutput = RpcOutput<typeof syncRpc>;
+export type PreviewProviderResult = PreviewOutput["results"][number];
+export type SyncProviderResult = SyncOutput["results"][number];

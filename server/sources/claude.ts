@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { effortLabel, type ModelSourceResult, type PaseoModel, type PaseoThinkingOption } from "../../shared/model";
+import { formatZodIssues, readSafeJsonFile } from "../errors";
 
 // Only model metadata is validated; credential fields never enter model entries or errors.
 const ClaudeSettingsSchema = z.object({
@@ -56,9 +56,7 @@ export function claudeThinkingOptions(
   const levels = ["low", "medium", "high"];
   if (capabilities.get("xhigh_effort") === true) levels.push("xhigh");
   if (capabilities.get("max_effort") === true) levels.push("max");
-  const defaultEffort = effortLevel !== undefined && levels.includes(effortLevel)
-    ? effortLevel
-    : levels.includes("high") ? "high" : undefined;
+  const defaultEffort = effortLevel !== undefined && levels.includes(effortLevel) ? effortLevel : "high";
   return levels.map((id) => ({
     id,
     label: effortLabel(id),
@@ -69,10 +67,7 @@ export function claudeThinkingOptions(
 export function parseClaudeModels(settings: unknown): PaseoModel[] {
   const parsed = ClaudeSettingsSchema.safeParse(settings);
   if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) =>
-      `${issue.path.join(".") || "settings"}: ${issue.message}`,
-    ).join("; ");
-    throw new Error(`Invalid Claude settings: ${issues}`);
+    throw new Error(`Claude 配置结构无效：${formatZodIssues(parsed.error.issues, "settings")}`);
   }
 
   const { model, effortLevel, env, modelPicker } = parsed.data;
@@ -109,27 +104,12 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
 
 export async function readClaudeSource(configDir: string): Promise<ModelSourceResult> {
   const path = join(configDir, "settings.json");
-  let content: string;
-  try {
-    content = await readFile(path, "utf8");
-  } catch (error) {
-    const code = error instanceof Error && "code" in error && typeof error.code === "string"
-      ? error.code
-      : "读取失败";
-    return { ok: false, error: `无法读取 ${path} (${code})` };
-  }
-
-  let settings: unknown;
-  try {
-    settings = JSON.parse(content);
-  } catch {
-    // JSON parse errors can quote credentials from the source file.
-    return { ok: false, error: `${path}: 无效 JSON` };
-  }
+  const json = await readSafeJsonFile(path);
+  if (!json.ok) return json;
 
   try {
-    return { ok: true, models: parseClaudeModels(settings), sources: [path] };
+    return { ok: true, models: parseClaudeModels(json.data), sources: [path] };
   } catch (error) {
-    return { ok: false, error: `${path}: ${error instanceof Error ? error.message : "结构无效"}` };
+    return { ok: false, error: `${path}：${error instanceof Error ? error.message : "结构无效"}` };
   }
 }

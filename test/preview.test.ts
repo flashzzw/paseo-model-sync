@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildPreview, type PreviewDependencies } from "../server/preview";
+import { buildPreview, type PreviewDependencies } from "../server/engine";
 import { previewRpc } from "../shared/rpc";
 import { modelSyncSettings } from "../shared/settings";
 
@@ -28,7 +28,7 @@ describe("buildPreview", () => {
         provider: "codex",
         target: "models",
         sources: ["/fixture/.codex/models_cache.json"],
-        summary: "新增 1，修改 0，删除 0，保留 1，未变 0",
+        summary: "新增 1，更新 0，移除 0，保留 1，未变 0",
         added: ["example"],
         removed: [],
         changed: [],
@@ -56,7 +56,7 @@ describe("buildPreview", () => {
     deps.preferences[provider] = false;
     expect(await buildPreview(deps, { provider })).toEqual({
       dryRun: true,
-      results: [{ status: "skipped", provider, reason: "已在设置中关闭" }],
+      results: [{ status: "skipped", provider, reason: "已在设置中停用" }],
     });
     expect(deps.readSource).not.toHaveBeenCalled();
     expect(deps.readCurrent).not.toHaveBeenCalled();
@@ -99,9 +99,9 @@ describe("buildPreview", () => {
   });
 
   it.each([
-    ["readSource", "无法读取模型源"],
-    ["readCurrent", '无法读取当前模型配置 (provider "codex" target "models")'],
-    ["readOwned", "无法读取模型所有权清单"],
+    ["readSource", "无法读取本地模型源"],
+    ["readCurrent", "无法读取 Paseo 当前模型配置（codex / models）"],
+    ["readOwned", "无法读取同步记录文件"],
   ] as const)("reports a rejected %s as a provider error without leaking exception values", async (reader, error) => {
     const deps = dependencies();
     deps[reader].mockRejectedValue(new Error("Reader unavailable"));
@@ -150,7 +150,7 @@ describe("buildPreview", () => {
     const result = await buildPreview(deps, { provider: "codex" });
     expect(previewRpc.output.parse(result)).toEqual({
       dryRun: true,
-      results: [{ status: "error", provider: "codex", error: "源模型包含重复 id" }],
+      results: [{ status: "error", provider: "codex", error: "源模型列表包含重复 ID" }],
     });
   });
 
@@ -164,7 +164,7 @@ describe("buildPreview", () => {
     const result = await buildPreview(deps, { provider: "codex" });
     expect(previewRpc.output.parse(result)).toEqual({
       dryRun: true,
-      results: [{ status: "error", provider: "codex", error: "Paseo 当前配置包含重复 id" }],
+      results: [{ status: "error", provider: "codex", error: "Paseo 当前配置包含重复 ID" }],
     });
   });
 });

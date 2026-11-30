@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { effortLabel, type ModelSourceResult, type PaseoModel } from "../../shared/model";
+import { formatZodIssues, fsErrorCode, isMissingFile, readSafeJsonFile } from "../errors";
 
 // Only the catalog fields are accepted into the result; unrelated cache metadata is ignored.
 const CodexCacheSchema = z.object({
@@ -95,10 +96,7 @@ function stripDisplayNamePrefix(description: string | undefined, displayName: st
 export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoModel[] {
   const parsed = CodexCacheSchema.safeParse(cache);
   if (!parsed.success) {
-    const issues = parsed.error.issues.map((issue) =>
-      `${issue.path.join(".") || "cache"}: ${issue.message}`,
-    ).join("; ");
-    throw new Error(`Invalid Codex models cache: ${issues}`);
+    throw new Error(`Codex 模型缓存结构无效：${formatZodIssues(parsed.error.issues, "cache")}`);
   }
 
   return parsed.data.models
@@ -121,29 +119,11 @@ export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoMo
     });
 }
 
-function errorCode(error: unknown): string {
-  return error instanceof Error && "code" in error && typeof error.code === "string"
-    ? error.code
-    : "读取失败";
-}
-
 export async function readCodexSource(home: string): Promise<ModelSourceResult> {
   const cachePath = join(home, ".codex", "models_cache.json");
   const configPath = join(home, ".codex", "config.toml");
-  let content: string;
-  try {
-    content = await readFile(cachePath, "utf8");
-  } catch (error) {
-    return { ok: false, error: `无法读取 ${cachePath} (${errorCode(error)})` };
-  }
-
-  let cache: unknown;
-  try {
-    cache = JSON.parse(content);
-  } catch {
-    // JSON parse errors may quote file contents; report only the file and failure kind.
-    return { ok: false, error: `${cachePath}: 无效 JSON` };
-  }
+  const json = await readSafeJsonFile(cachePath);
+  if (!json.ok) return json;
 
   const sources = [cachePath];
   let defaultModel: string | undefined;
@@ -151,14 +131,14 @@ export async function readCodexSource(home: string): Promise<ModelSourceResult> 
     defaultModel = parseCodexTopLevelModel(await readFile(configPath, "utf8"));
     sources.push(configPath);
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") {
-      return { ok: false, error: `无法读取 ${configPath} (${errorCode(error)})` };
+    if (!isMissingFile(error)) {
+      return { ok: false, error: `${configPath}：无法读取（${fsErrorCode(error) ?? "读取失败"}）` };
     }
   }
 
   try {
-    return { ok: true, models: parseCodexModels(cache, defaultModel), sources };
+    return { ok: true, models: parseCodexModels(json.data, defaultModel), sources };
   } catch (error) {
-    return { ok: false, error: `${cachePath}: ${error instanceof Error ? error.message : "结构无效"}` };
+    return { ok: false, error: `${cachePath}：${error instanceof Error ? error.message : "结构无效"}` };
   }
 }

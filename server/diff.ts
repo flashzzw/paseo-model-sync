@@ -1,10 +1,10 @@
-import type { PaseoModel } from "../shared/model";
+import { diffCounts, type ModelDiffField, type PaseoModel } from "../shared/model";
 import { ModelSyncError } from "./errors";
 
 export type ModelDiff = {
   added: string[];
   removed: string[];
-  changed: { id: string; fields: string[] }[];
+  changed: { id: string; fields: ModelDiffField[] }[];
   unchanged: string[];
   kept: string[];
   next: PaseoModel[];
@@ -47,23 +47,30 @@ function isDefaultFlag(value: { isDefault?: boolean }): boolean {
   return value.isDefault === true;
 }
 
-function sameThinkingOptions(current: PaseoModel["thinkingOptions"], desired: PaseoModel["thinkingOptions"]): boolean {
+function sameThinkingOptions(
+  current: PaseoModel["thinkingOptions"],
+  desired: PaseoModel["thinkingOptions"],
+): boolean {
   if (current === undefined || desired === undefined) return current === desired;
   if (current.length !== desired.length) return false;
   return current.every((option, index) => {
     const other = desired[index]!;
-    return deepEqual({ ...option, isDefault: undefined }, { ...other, isDefault: undefined }) &&
-      isDefaultFlag(option) === isDefaultFlag(other);
+    return (
+      deepEqual({ ...option, isDefault: undefined }, { ...other, isDefault: undefined }) &&
+      isDefaultFlag(option) === isDefaultFlag(other)
+    );
   });
 }
 
-/** Top-level keys compared for an existing model. Order is stable and matches the field list. */
-function changedFields(current: PaseoModel, desired: PaseoModel): string[] {
-  const fields: string[] = [];
+/** Top-level keys compared for an existing model. Order is stable and matches MODEL_DIFF_FIELDS. */
+function changedFields(current: PaseoModel, desired: PaseoModel): ModelDiffField[] {
+  const fields: ModelDiffField[] = [];
   if (current.label !== desired.label) fields.push("label");
   if (current.description !== desired.description) fields.push("description");
   if (isDefaultFlag(current) !== isDefaultFlag(desired)) fields.push("isDefault");
-  if (!sameThinkingOptions(current.thinkingOptions, desired.thinkingOptions)) fields.push("thinkingOptions");
+  if (!sameThinkingOptions(current.thinkingOptions, desired.thinkingOptions)) {
+    fields.push("thinkingOptions");
+  }
   return fields;
 }
 
@@ -78,13 +85,11 @@ function cloneModel(model: PaseoModel): PaseoModel {
 
 function assertUniqueIds(models: readonly PaseoModel[], side: string): void {
   const seen = new Set<string>();
-  const duplicates = new Set<string>();
   for (const { id } of models) {
-    if (seen.has(id)) duplicates.add(id);
+    if (seen.has(id)) {
+      throw new ModelSyncError(`${side}包含重复 ID`);
+    }
     seen.add(id);
-  }
-  if (duplicates.size > 0) {
-    throw new ModelSyncError(`${side}包含重复 id`);
   }
 }
 
@@ -94,7 +99,7 @@ export function diffModels(
   owned: readonly string[] | undefined,
 ): ModelDiff {
   const currentModels = current ?? [];
-  assertUniqueIds(desired, "源模型");
+  assertUniqueIds(desired, "源模型列表");
   assertUniqueIds(currentModels, "Paseo 当前配置");
 
   const ownedIds = owned === undefined ? undefined : new Set(owned);
@@ -103,7 +108,7 @@ export function diffModels(
   const currentIds = new Set(currentModels.map((model) => model.id));
   const added: string[] = [];
   const removed: string[] = [];
-  const changed: { id: string; fields: string[] }[] = [];
+  const changed: { id: string; fields: ModelDiffField[] }[] = [];
   const unchanged: string[] = [];
   const kept: string[] = [];
   const next: PaseoModel[] = [];
@@ -150,8 +155,11 @@ export function diffModels(
   return { added, removed, changed, unchanged, kept, next };
 }
 
+export { diffCounts };
+
 export function summarizeDiff(diff: ModelDiff): string {
-  return `新增 ${diff.added.length}，修改 ${diff.changed.length}，删除 ${diff.removed.length}，保留 ${diff.kept.length}，未变 ${diff.unchanged.length}`;
+  const counts = diffCounts(diff);
+  return `新增 ${counts.added}，更新 ${counts.changed}，移除 ${counts.removed}，保留 ${counts.kept}，未变 ${counts.unchanged}`;
 }
 
 export function hasChanges(diff: ModelDiff): boolean {
@@ -160,15 +168,18 @@ export function hasChanges(diff: ModelDiff): boolean {
 
 /** Read-back must match the whole array, including order and any unexpected extra IDs. */
 export function sameModels(current: PaseoModel[] | undefined, desired: PaseoModel[]): boolean {
-  return current !== undefined && current.length === desired.length &&
+  return (
+    current !== undefined &&
+    current.length === desired.length &&
     current.every((model, index) => {
       const other = desired[index]!;
       return model.id === other.id && changedFields(model, other).length === 0;
-    });
+    })
+  );
 }
 
-export function ownedAfterSync(diff: ModelDiff, _previouslyOwned: readonly string[] | undefined): string[] {
-  // Rebuild from desired IDs. Even a kept default listed in `changed` remains user-owned.
+/** Rebuild ownership from desired IDs. Even a kept default listed in `changed` remains user-owned. */
+export function ownedAfterSync(diff: ModelDiff): string[] {
   const kept = new Set(diff.kept);
   return diff.next.filter(({ id }) => !kept.has(id)).map(({ id }) => id);
 }
