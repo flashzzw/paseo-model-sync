@@ -31,31 +31,23 @@ export function StatusBadge({
   theme: PluginTheme;
 }) {
   const color = toneColor(theme, tone);
+  const muted = tone === "muted";
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 6,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
         borderRadius: 999,
-        backgroundColor: theme.colors.surface2,
+        backgroundColor: muted ? theme.colors.surface2 : theme.colors.surface1,
         borderWidth: 1,
-        borderColor: tone === "muted" ? theme.colors.border : color,
+        borderColor: muted ? theme.colors.border : color,
       }}
     >
-      <View
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: 999,
-          backgroundColor: color,
-        }}
-      />
       <Text
         style={{
-          color: tone === "muted" ? theme.colors.foregroundMuted : color,
+          color: muted ? theme.colors.foregroundMuted : color,
           fontSize: 12,
           fontWeight: "600",
           lineHeight: 16,
@@ -230,26 +222,56 @@ export function AlertBox({
     <View
       style={{
         flexDirection: "row",
-        alignItems: "center",
+        alignItems: "flex-start",
         gap: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
+        paddingVertical: 4,
         borderRadius: 8,
-        backgroundColor: theme.colors.surface2,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        borderLeftWidth: 3,
-        borderLeftColor: color,
       }}
     >
-      <Icon name={tone === "warning" ? "circle-pause" : "circle-alert"} size={15} color={color} />
+      <View style={{ paddingTop: 2 }}>
+        <Icon name="circle-alert" size={15} color={color} />
+      </View>
       <Text
         selectable
         style={{
           flex: 1,
           color: theme.colors.foreground,
           fontSize: 13,
-          lineHeight: 19,
+          lineHeight: 18,
+        }}
+      >
+        {message}
+      </Text>
+    </View>
+  );
+}
+
+export function NoticeBox({
+  message,
+  theme,
+}: {
+  message: string;
+  theme: PluginTheme;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "flex-start",
+        gap: 8,
+        paddingVertical: 2,
+      }}
+    >
+      <View style={{ paddingTop: 2 }}>
+        <Icon name="info" size={14} color={theme.colors.foregroundMuted} />
+      </View>
+      <Text
+        selectable
+        style={{
+          flex: 1,
+          color: theme.colors.foregroundMuted,
+          fontSize: 13,
+          lineHeight: 18,
         }}
       >
         {message}

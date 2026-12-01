@@ -9,6 +9,30 @@ export type OperationResult =
   | { kind: "preview"; data: PreviewOutput }
   | { kind: "sync"; data: SyncOutput };
 
+export type ResultChangeNotice =
+  | "cleanupPreview"
+  | "cleanupApplied"
+  | "reorderedPreview"
+  | "reorderedApplied";
+
+/**
+ * Keeps optional change details from older daemon payloads behind nullish checks.
+ * Preview results describe future writes, while applied results describe completed writes.
+ */
+export function resultChangeNotices(
+  result: object & { reordered?: boolean; clearsAdditionalModels?: boolean },
+  preview: boolean,
+): ResultChangeNotice[] {
+  const notices: ResultChangeNotice[] = [];
+  if (result.clearsAdditionalModels) {
+    notices.push(preview ? "cleanupPreview" : "cleanupApplied");
+  }
+  if (result.reordered) {
+    notices.push(preview ? "reorderedPreview" : "reorderedApplied");
+  }
+  return notices;
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

@@ -3,34 +3,45 @@ import { fileURLToPath, URL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildInvalidStatus, buildStatus, PLUGIN_VERSION } from "../server/runtime";
 import { statusRpc } from "../shared/rpc";
-import { enabledProviders, modelSyncSettings, targetFor } from "../shared/settings";
+import { modelSyncSettings, SYNC_PROVIDERS } from "../shared/settings";
 
 describe("model-sync settings", () => {
-  it("defaults: both providers, Claude fills gaps, Codex replaces, dry run on, auto sync off", () => {
+  it("defaults all three providers on with full replacement, dry run on, and auto sync off", () => {
     const values = modelSyncSettings.schema.parse({});
     expect(values).toEqual({
       claude: true,
       codex: true,
-      claudeTarget: "additionalModels",
-      codexTarget: "models",
+      antigravity: true,
       dryRun: true,
       autoSync: false,
     });
-    expect(enabledProviders(values)).toEqual(["claude", "codex"]);
+    expect(SYNC_PROVIDERS).toEqual(["claude", "codex", "antigravity"]);
   });
 
   it("drops a provider the user switched off", () => {
-    const values = modelSyncSettings.schema.parse({ claude: false });
-    expect(enabledProviders(values)).toEqual(["codex"]);
+    const values = modelSyncSettings.schema.parse({ claude: false, antigravity: false });
+    expect(values).toMatchObject({ claude: false, codex: true, antigravity: false });
   });
 
-  it("lets the user switch Claude to full replacement", () => {
-    const values = modelSyncSettings.schema.parse({ claudeTarget: "models" });
-    expect(targetFor(values, "claude")).toBe("models");
-  });
-
-  it("rejects an unknown target", () => {
-    expect(() => modelSyncSettings.schema.parse({ codexTarget: "everything" })).toThrow();
+  it("migrates v1 preferences by preserving toggles and discarding obsolete targets", () => {
+    const migrated = modelSyncSettings.schema.parse(modelSyncSettings.migrate?.(
+      {
+        claude: false,
+        codex: true,
+        claudeTarget: "additionalModels",
+        codexTarget: "models",
+        dryRun: false,
+        autoSync: true,
+      },
+      1,
+    ));
+    expect(migrated).toEqual({
+      claude: false,
+      codex: true,
+      antigravity: true,
+      dryRun: false,
+      autoSync: true,
+    });
   });
 });
 
@@ -43,14 +54,15 @@ describe("status rpc", () => {
   });
 
   it("returns a payload that satisfies its own output contract", () => {
-    const status = buildStatus(modelSyncSettings.schema.parse({ codex: false }));
+    const status = buildStatus(modelSyncSettings.schema.parse({ codex: false, antigravity: false }));
     expect(statusRpc.output.parse(status)).toEqual({
       version: PLUGIN_VERSION,
       dryRun: true,
       autoSync: false,
       providers: [
-        { provider: "claude", enabled: true, target: "additionalModels" },
+        { provider: "claude", enabled: true, target: "models" },
         { provider: "codex", enabled: false, target: "models" },
+        { provider: "antigravity", enabled: false, target: "models" },
       ],
     });
   });
@@ -63,8 +75,9 @@ describe("status rpc", () => {
       autoSync: false,
       settingsError: "同步设置无效",
       providers: [
-        { provider: "claude", enabled: false, target: "additionalModels" },
+        { provider: "claude", enabled: false, target: "models" },
         { provider: "codex", enabled: false, target: "models" },
+        { provider: "antigravity", enabled: false, target: "models" },
       ],
     });
   });

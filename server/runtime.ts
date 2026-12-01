@@ -3,18 +3,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { StatusOutput } from "../shared/rpc";
 import {
-  DEFAULT_TARGETS,
   SYNC_PROVIDERS,
-  targetFor,
   type ModelSyncPreferences,
   type SyncProvider,
 } from "../shared/settings";
 import type { SyncDependencies } from "./engine";
-import { createOwnershipStore, type OwnershipStore } from "./ownership";
 import { readClaudeSource } from "./sources/claude";
-import { readCodexSource } from "./sources/codex";
+import { antigravitySettingsPath, readAntigravitySource } from "./sources/antigravity";
+import { codexSourcePaths, readCodexSource } from "./sources/codex";
 
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.3.0";
 
 export function paseoHome(): string {
   return process.env.PASEO_HOME || join(homedir(), ".paseo");
@@ -24,31 +22,31 @@ export function claudeConfigDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 }
 
-export function createRuntimeOwnership(): OwnershipStore {
-  return createOwnershipStore(join(paseoHome(), "plugin-data", "model-sync"));
-}
-
-export function sourcePaths(provider: SyncProvider): string[] {
-  return provider === "claude"
-    ? [join(claudeConfigDir(), "settings.json")]
-    : [join(homedir(), ".codex", "models_cache.json"), join(homedir(), ".codex", "config.toml")];
+export async function sourcePaths(provider: SyncProvider): Promise<string[]> {
+  switch (provider) {
+    case "claude": return [join(claudeConfigDir(), "settings.json")];
+    case "codex": return codexSourcePaths(homedir(), process.env.CODEX_HOME);
+    case "antigravity": return [antigravitySettingsPath(homedir())];
+  }
 }
 
 export function readRuntimeSource(provider: SyncProvider) {
-  return provider === "codex" ? readCodexSource(homedir()) : readClaudeSource(claudeConfigDir());
+  switch (provider) {
+    case "claude": return readClaudeSource(claudeConfigDir());
+    case "codex": return readCodexSource(homedir(), process.env.CODEX_HOME);
+    case "antigravity": return readAntigravitySource(antigravitySettingsPath(homedir()));
+  }
 }
 
 export function runtimeDependencies(
   paseo: PluginHandlerContext["paseo"],
   preferences: ModelSyncPreferences,
-  ownership: OwnershipStore,
 ): SyncDependencies {
   return {
     preferences,
     readSource: readRuntimeSource,
     readConfig: async () => (await paseo.config.get()).config,
     patchConfig: async (patch) => (await paseo.config.patch(patch)).config,
-    ownership,
   };
 }
 
@@ -60,7 +58,7 @@ export function buildStatus(preferences: ModelSyncPreferences): StatusOutput {
     providers: SYNC_PROVIDERS.map((provider) => ({
       provider,
       enabled: preferences[provider],
-      target: targetFor(preferences, provider),
+      target: "models",
     })),
   };
 }
@@ -74,7 +72,7 @@ export function buildInvalidStatus(settingsError: string): StatusOutput {
     providers: SYNC_PROVIDERS.map((provider) => ({
       provider,
       enabled: false,
-      target: DEFAULT_TARGETS[provider],
+      target: "models",
     })),
   };
 }

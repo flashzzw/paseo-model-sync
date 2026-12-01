@@ -7,8 +7,16 @@ export type ModelDiff = {
   changed: { id: string; fields: ModelDiffField[] }[];
   unchanged: string[];
   kept: string[];
+  /** Every affected model with its change kind, in the order the sync result presents it. */
+  changes: ModelChange[];
   next: PaseoModel[];
+  reordered: boolean;
 };
+
+export type ModelChange =
+  | { change: "added" | "unchanged"; model: PaseoModel }
+  | { change: "changed"; model: PaseoModel; fields: ModelDiffField[] }
+  | { change: "removed"; model: PaseoModel };
 
 /** True when two values are deeply equal. A missing key and an `undefined` key are equal. */
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -96,63 +104,49 @@ function assertUniqueIds(models: readonly PaseoModel[], side: string): void {
 export function diffModels(
   current: PaseoModel[] | undefined,
   desired: PaseoModel[],
-  owned: readonly string[] | undefined,
+  additional: PaseoModel[] = [],
 ): ModelDiff {
-  const currentModels = current ?? [];
+  const base = current ?? [];
   assertUniqueIds(desired, "源模型列表");
-  assertUniqueIds(currentModels, "Paseo 当前配置");
-
-  const ownedIds = owned === undefined ? undefined : new Set(owned);
-  const desiredHasDefault = desired.some((model) => model.isDefault === true);
-  const desiredById = new Map(desired.map((model) => [model.id, model]));
-  const currentIds = new Set(currentModels.map((model) => model.id));
+  assertUniqueIds(base, "Paseo 当前配置");
+  assertUniqueIds(additional, "Paseo 附加配置");
+  const configured = new Map(base.map((model) => [model.id, model]));
+  const overlayDefaults = new Set(additional.filter(m => m.isDefault).map(m => m.id));
+  for (const model of additional) {
+    configured.set(model.id, { ...configured.get(model.id), ...model });
+  }
+  const desiredIds = new Set(desired.map((model) => model.id));
+  const removed = [...configured.keys()].filter(id => !desiredIds.has(id));
   const added: string[] = [];
-  const removed: string[] = [];
-  const changed: { id: string; fields: ModelDiffField[] }[] = [];
+  const changed: ModelDiff["changed"] = [];
   const unchanged: string[] = [];
-  const kept: string[] = [];
-  const next: PaseoModel[] = [];
-  const defaultCleared: string[] = [];
-
-  for (const model of currentModels) {
-    const match = desiredById.get(model.id);
-    if (match !== undefined) {
-      const fields = changedFields(model, match);
-      if (fields.length === 0) {
-        unchanged.push(model.id);
-      } else {
-        changed.push({ id: model.id, fields });
-      }
-      next.push(cloneModel(match));
-      continue;
-    }
-
-    if (ownedIds !== undefined && ownedIds.has(model.id)) {
-      removed.push(model.id);
-      continue;
-    }
-
-    kept.push(model.id);
-    const copy = cloneModel(model);
-    if (desiredHasDefault && copy.isDefault === true) {
-      delete copy.isDefault;
-      defaultCleared.push(model.id);
-    }
-    next.push(copy);
-  }
-
+  const changes: ModelChange[] = [];
+  const common = [...configured.keys()].filter(id => desiredIds.has(id));
+  let commonIndex = 0;
+  let reordered = false;
   for (const model of desired) {
-    if (currentIds.has(model.id)) continue;
-    added.push(model.id);
-    next.push(cloneModel(model));
+    const previous = configured.get(model.id);
+    if (!previous) {
+      added.push(model.id);
+      changes.push({ change: "added", model: cloneModel(model) });
+      continue;
+    }
+    if (common[commonIndex++] !== model.id) reordered = true;
+    const fields = changedFields(overlayDefaults.size ? { ...previous, isDefault: overlayDefaults.has(model.id) } : previous, model);
+    if (fields.length) {
+      changed.push({ id: model.id, fields });
+      changes.push({ change: "changed", model: cloneModel(model), fields });
+    } else {
+      unchanged.push(model.id);
+      changes.push({ change: "unchanged", model: cloneModel(model) });
+    }
   }
-
-  // A new desired default displaces the default on entries we left alone.
-  for (const id of defaultCleared) {
-    changed.push({ id, fields: ["isDefault"] });
+  // Removed models are listed after the catalog that survives, in their previous order.
+  for (const id of removed) {
+    const previous = configured.get(id);
+    if (previous) changes.push({ change: "removed", model: cloneModel(previous) });
   }
-
-  return { added, removed, changed, unchanged, kept, next };
+  return { added, removed, changed, unchanged, kept: [], changes, reordered, next: desired.map(cloneModel) };
 }
 
 export { diffCounts };
@@ -160,10 +154,6 @@ export { diffCounts };
 export function summarizeDiff(diff: ModelDiff): string {
   const counts = diffCounts(diff);
   return `新增 ${counts.added}，更新 ${counts.changed}，移除 ${counts.removed}，保留 ${counts.kept}，未变 ${counts.unchanged}`;
-}
-
-export function hasChanges(diff: ModelDiff): boolean {
-  return diff.added.length > 0 || diff.removed.length > 0 || diff.changed.length > 0;
 }
 
 /** Read-back must match the whole array, including order and any unexpected extra IDs. */
@@ -176,10 +166,4 @@ export function sameModels(current: PaseoModel[] | undefined, desired: PaseoMode
       return model.id === other.id && changedFields(model, other).length === 0;
     })
   );
-}
-
-/** Rebuild ownership from desired IDs. Even a kept default listed in `changed` remains user-owned. */
-export function ownedAfterSync(diff: ModelDiff): string[] {
-  const kept = new Set(diff.kept);
-  return diff.next.filter(({ id }) => !kept.has(id)).map(({ id }) => id);
 }

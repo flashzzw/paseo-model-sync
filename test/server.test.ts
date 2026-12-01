@@ -2,21 +2,29 @@ import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import contribute from "../index.server";
-import { createOwnershipStore, type OwnershipStore } from "../server/ownership";
 import { readClaudeSource } from "../server/sources/claude";
-import { readCodexSource } from "../server/sources/codex";
+import { codexSourcePaths, readCodexSource } from "../server/sources/codex";
+import { readAntigravitySource } from "../server/sources/antigravity";
 import { previewRpc, statusRpc, syncRpc } from "../shared/rpc";
 import { modelSyncSettings, type ModelSyncPreferences, type SyncProvider } from "../shared/settings";
 
 vi.mock("node:os", () => ({ homedir: () => "/fixture" }));
-vi.mock("../server/sources/claude", () => ({ readClaudeSource: vi.fn() }));
-vi.mock("../server/sources/codex", () => ({ readCodexSource: vi.fn() }));
-vi.mock("../server/ownership", () => ({ createOwnershipStore: vi.fn() }));
+vi.mock("../server/sources/claude", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/sources/claude")>();
+  return { ...actual, readClaudeSource: vi.fn() };
+});
+vi.mock("../server/sources/codex", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/sources/codex")>();
+  return { ...actual, codexSourcePaths: vi.fn(), readCodexSource: vi.fn() };
+});
+vi.mock("../server/sources/antigravity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/sources/antigravity")>();
+  return { ...actual, readAntigravitySource: vi.fn() };
+});
 
-const ownership = {
-  read: vi.fn<OwnershipStore["read"]>(),
-  write: vi.fn<OwnershipStore["write"]>(),
-};
+const claudeModel = { id: "claude-example", label: "Claude Example" };
+const codexModel = { id: "example", label: "Example" };
+const antigravityModel = { id: "antigravity-example", label: "Antigravity Example" };
 
 type PreviewHandler = (
   input: RpcInput<typeof previewRpc>,
@@ -39,7 +47,6 @@ function register(configValue: unknown, preferences: Partial<ModelSyncPreference
       handlers.set(contract.name, handler);
     },
   };
-  // This harness supplies only the host surfaces used by the entry and its model handlers.
   contribute(server as unknown as PluginServerContext);
   const handler = handlers.get(previewRpc.name);
   if (!handler) throw new Error("Preview handler was not registered");
@@ -49,31 +56,39 @@ function register(configValue: unknown, preferences: Partial<ModelSyncPreference
     get: vi.fn().mockResolvedValue({ requestId: "fixture", config: configValue }),
     patch: vi.fn(),
   };
+  const context = { paseo: { config } } as unknown as PluginHandlerContext;
   return {
     config,
     settings,
     handlers,
     server,
-    invoke: (provider: SyncProvider = "codex") => handler({ provider }, { paseo: { config } } as unknown as PluginHandlerContext),
-    invokeSync: (provider: SyncProvider = "codex") => syncHandler({ provider }, { paseo: { config } } as unknown as PluginHandlerContext),
+    invoke: (provider: SyncProvider = "codex") => handler({ provider }, context),
+    invokeAll: () => handler({}, context),
+    invokeSync: (provider: SyncProvider = "codex") => syncHandler({ provider }, context),
   };
 }
 
 beforeEach(() => {
   vi.stubEnv("PASEO_HOME", "");
   vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
-  vi.mocked(createOwnershipStore).mockReset().mockReturnValue(ownership);
-  ownership.read.mockReset().mockResolvedValue(undefined);
-  ownership.write.mockReset().mockResolvedValue(undefined);
+  vi.mocked(codexSourcePaths).mockReset().mockResolvedValue([
+    "/fixture/.codex/config.toml",
+    "/fixture/.codex/models_cache.json",
+  ]);
   vi.mocked(readClaudeSource).mockReset().mockResolvedValue({
     ok: true,
-    models: [{ id: "claude-example", label: "Claude Example" }],
+    models: [claudeModel],
     sources: ["/fixture/.claude/settings.json"],
   });
   vi.mocked(readCodexSource).mockReset().mockResolvedValue({
     ok: true,
-    models: [{ id: "example", label: "Example" }],
+    models: [codexModel],
     sources: ["/fixture/.codex/models_cache.json"],
+  });
+  vi.mocked(readAntigravitySource).mockReset().mockResolvedValue({
+    ok: true,
+    models: [antigravityModel],
+    sources: ["/fixture/.antigravity/models.json"],
   });
 });
 
@@ -90,43 +105,75 @@ describe("preview server registration", () => {
     const result = await harness.invoke("claude");
     expect(previewRpc.output.parse(result)).toMatchObject({
       dryRun: true,
-      results: [{ status: "ok", provider: "claude", target: "additionalModels", added: ["claude-example"] }],
+      results: [{
+        status: "ok",
+        provider: "claude",
+        target: "models",
+        added: ["claude-example"],
+      }],
     });
     expect(readClaudeSource).toHaveBeenCalledExactlyOnceWith(expected);
     expect(readCodexSource).not.toHaveBeenCalled();
-    expect(ownership.read).toHaveBeenCalledExactlyOnceWith("claude", "additionalModels");
+    expect(readAntigravitySource).not.toHaveBeenCalled();
     expect(harness.config.patch).not.toHaveBeenCalled();
-    expect(ownership.write).not.toHaveBeenCalled();
   });
 
-  it.each(["models", "additionalModels"] as const)("reads the configured %s target from the handler context", async (target) => {
-    const otherTarget = target === "models" ? "additionalModels" : "models";
-    const harness = register({ providers: { codex: {
-      [target]: [{ id: "example", label: "Example" }],
-      [otherTarget]: [{ id: "decoy", label: "Wrong target" }],
-    } } }, { codexTarget: target, dryRun: false });
+  it("previews all three providers when no provider is selected", async () => {
+    const harness = register({});
+    const result = previewRpc.output.parse(await harness.invokeAll());
+
+    expect(result.results.map((item) => item.provider)).toEqual([
+      "claude",
+      "codex",
+      "antigravity",
+    ]);
+    expect(readClaudeSource).toHaveBeenCalledOnce();
+    expect(readCodexSource).toHaveBeenCalledOnce();
+    expect(readAntigravitySource).toHaveBeenCalledOnce();
+    expect(harness.config.patch).not.toHaveBeenCalled();
+  });
+
+  it("reports legacy additionalModels data without writing during preview", async () => {
+    const harness = register({
+      providers: {
+        codex: {
+          models: [codexModel],
+          additionalModels: [{ id: "legacy", label: "Legacy Overlay" }],
+        },
+      },
+    });
 
     const result = await harness.invoke();
-    expect(result.dryRun).toBe(true);
     expect(result.results[0]).toMatchObject({
-      status: "ok", target, added: [], changed: [], unchanged: ["example"], kept: [],
+      status: "ok",
+      target: "models",
+      added: [],
+      changed: [],
+      removed: ["legacy"],
+      unchanged: ["example"],
+      kept: [],
+      clearsAdditionalModels: true,
     });
     expect(harness.server.registerSettings).toHaveBeenCalledExactlyOnceWith(modelSyncSettings);
     expect(harness.handlers.has(statusRpc.name)).toBe(true);
-    expect(readCodexSource).toHaveBeenCalledExactlyOnceWith("/fixture");
     expect(harness.config.get).toHaveBeenCalledExactlyOnceWith();
     expect(harness.config.patch).not.toHaveBeenCalled();
-    expect(previewRpc.output.safeParse(result).success).toBe(true);
   });
 
   it.each([
     {},
     { providers: {} },
     { providers: { codex: {} } },
-  ])("treats a missing configured models target as undefined: %j", async (config) => {
+  ])("treats a missing models target as undefined: %j", async (config) => {
     const harness = register(config);
     expect((await harness.invoke()).results[0]).toMatchObject({
-      status: "ok", added: ["example"], removed: [], changed: [], unchanged: [], kept: [],
+      status: "ok",
+      target: "models",
+      added: ["example"],
+      removed: [],
+      changed: [],
+      unchanged: [],
+      kept: [],
     });
     expect(harness.config.patch).not.toHaveBeenCalled();
   });
@@ -138,7 +185,9 @@ describe("preview server registration", () => {
       { id: "manual", label: "Manual" },
       { id: "broken" },
     ] } } },
-  ])("reports an invalid configured models target as an error: %j", async (config) => {
+    { providers: { codex: { additionalModels: "invalid" } } },
+    { providers: { codex: { additionalModels: [{ id: "missing-label" }] } } },
+  ])("reports an invalid current model target as an error: %j", async (config) => {
     const harness = register(config);
     const result = await harness.invoke();
     expect(result.results[0]).toMatchObject({
@@ -146,20 +195,43 @@ describe("preview server registration", () => {
       provider: "codex",
     });
     expect(result.results[0]).toEqual(expect.objectContaining({
-      error: expect.stringMatching(/codex \/ models/),
+      error: expect.stringMatching(/codex \/ (models|additionalModels)/),
     }));
     expect(harness.config.patch).not.toHaveBeenCalled();
   });
 
-  it("retains unmatched current models before ownership has been established", async () => {
-    const harness = register({ providers: { codex: { models: [{ id: "custom", label: "Custom" }] } } });
-    expect((await harness.invoke()).results[0]).toMatchObject({ status: "ok", removed: [], kept: ["custom"] });
+  it("computes a complete replacement without preserving unmanaged current models", async () => {
+    const harness = register({
+      providers: { codex: { models: [{ id: "custom", label: "Custom" }] } },
+    });
+    expect((await harness.invoke()).results[0]).toMatchObject({
+      status: "ok",
+      added: ["example"],
+      removed: ["custom"],
+      kept: [],
+    });
+    expect(harness.config.patch).not.toHaveBeenCalled();
+  });
+
+  it("reports source failures without reading config or writing", async () => {
+    vi.mocked(readCodexSource).mockResolvedValue({ ok: false, error: "source unavailable" });
+    const harness = register({});
+    expect((await harness.invoke()).results[0]).toEqual({
+      status: "error",
+      provider: "codex",
+      error: "source unavailable",
+    });
+    expect(harness.config.get).not.toHaveBeenCalled();
     expect(harness.config.patch).not.toHaveBeenCalled();
   });
 
   it("rejects invalid settings before reading sources or config", async () => {
     const harness = register({});
-    harness.settings.read.mockResolvedValue({ status: "invalid", revision: "fixture", error: "bad preferences" });
+    harness.settings.read.mockResolvedValue({
+      status: "invalid",
+      revision: "fixture",
+      error: "bad preferences",
+    });
     await expect(harness.invoke()).rejects.toThrow(/^同步设置无效，请重新加载或重置设置$/);
     expect(readCodexSource).not.toHaveBeenCalled();
     expect(harness.config.get).not.toHaveBeenCalled();
@@ -171,12 +243,15 @@ describe("preview server registration", () => {
     harness.settings.read.mockRejectedValue(new Error("credential=fixture-secret"));
     await expect(harness.invokeSync()).rejects.toThrow(/^同步设置无效，请重新加载或重置设置$/);
     expect(harness.config.patch).not.toHaveBeenCalled();
-    expect(ownership.write).not.toHaveBeenCalled();
   });
 
-  it("reports settingsError in statusRpc instead of rejecting when settings are invalid", async () => {
+  it("reports settingsError in statusRpc with all three providers", async () => {
     const harness = register({});
-    harness.settings.read.mockResolvedValue({ status: "invalid", revision: "fixture", error: "secret=bad" });
+    harness.settings.read.mockResolvedValue({
+      status: "invalid",
+      revision: "fixture",
+      error: "secret=bad",
+    });
     const statusHandler = harness.handlers.get(statusRpc.name)!;
     const result = await statusHandler({}, {} as unknown as PluginHandlerContext);
     expect(statusRpc.output.parse(result)).toMatchObject({
@@ -184,72 +259,128 @@ describe("preview server registration", () => {
       autoSync: false,
       settingsError: "同步设置无效，请重新加载或重置设置",
       providers: [
-        { provider: "claude", enabled: false, target: "additionalModels" },
-        { provider: "codex", enabled: false, target: "models" },
+        {
+          provider: "claude",
+          enabled: false,
+          target: "models",
+          runtime: { sources: ["/fixture/.claude/settings.json"] },
+        },
+        {
+          provider: "codex",
+          enabled: false,
+          target: "models",
+          runtime: {
+            sources: [
+              "/fixture/.codex/config.toml",
+              "/fixture/.codex/models_cache.json",
+            ],
+          },
+        },
+        {
+          provider: "antigravity",
+          enabled: false,
+          target: "models",
+          runtime: { sources: ["/fixture/.gemini/antigravity-cli/magpie-settings.json"] },
+        },
       ],
     });
     expect(JSON.stringify(result)).not.toContain("secret=bad");
   });
-
-  it("previews removals from the stored provider and target ownership without writing", async () => {
-    ownership.read.mockResolvedValue(["old"]);
-    const harness = register({ providers: { codex: { additionalModels: [
-      { id: "old", label: "Old" }, { id: "manual", label: "Manual" },
-    ] } } }, { codexTarget: "additionalModels" });
-    expect((await harness.invoke()).results[0]).toMatchObject({
-      status: "ok", target: "additionalModels", removed: ["old"], kept: ["manual"],
-    });
-    expect(ownership.read).toHaveBeenCalledExactlyOnceWith("codex", "additionalModels");
-    expect(ownership.write).not.toHaveBeenCalled();
-    expect(harness.config.patch).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["", "/fixture/.paseo/plugin-data/model-sync"],
-    ["/fixture/custom-paseo", "/fixture/custom-paseo/plugin-data/model-sync"],
-  ])("locates ownership under the configured Paseo home: %s", (home, directory) => {
-    vi.stubEnv("PASEO_HOME", home);
-    register({});
-    expect(createOwnershipStore).toHaveBeenCalledExactlyOnceWith(directory);
-  });
 });
 
 describe("sync server registration", () => {
-  it.each(["additionalModels", "models"] as const)("syncs Claude through the SDK into %s", async (target) => {
+  it("syncs Claude through one models and additionalModels replacement patch", async () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", "/fixture/custom-claude");
-    const harness = register({}, { claudeTarget: target, dryRun: false });
-    const expected = { providers: { claude: { [target]: [{ id: "claude-example", label: "Claude Example" }] } } };
+    const harness = register({}, { dryRun: false });
+    const expected = {
+      providers: {
+        claude: { models: [claudeModel], additionalModels: [] },
+      },
+    };
     harness.config.patch.mockResolvedValue({ requestId: "fixture", config: expected });
+
     expect(syncRpc.output.parse(await harness.invokeSync("claude"))).toMatchObject({
-      dryRun: false, results: [{ status: "ok", provider: "claude", target, written: true }],
+      dryRun: false,
+      results: [{ status: "ok", provider: "claude", target: "models", written: true }],
     });
     expect(readClaudeSource).toHaveBeenCalledExactlyOnceWith("/fixture/custom-claude");
     expect(readCodexSource).not.toHaveBeenCalled();
+    expect(readAntigravitySource).not.toHaveBeenCalled();
     expect(harness.config.patch).toHaveBeenCalledExactlyOnceWith(expected);
-    expect(ownership.write.mock.calls).toEqual([
-      ["claude", target, ["claude-example"]], ["claude", target, ["claude-example"]],
-    ]);
   });
 
-  it("writes through the SDK patch and validates its returned config", async () => {
-    const harness = register({ providers: { codex: { models: [{ id: "manual", label: "Manual" }] } } }, { dryRun: false });
-    const expected = { providers: { codex: { models: [
-      { id: "manual", label: "Manual" }, { id: "example", label: "Example" },
-    ] } } };
+  it("writes replacement models and clears the overlay in the same Codex patch", async () => {
+    const harness = register({
+      providers: {
+        codex: {
+          models: [codexModel],
+          additionalModels: [{ id: "legacy", label: "Legacy Overlay" }],
+        },
+      },
+    }, { dryRun: false });
+    const expected = {
+      providers: {
+        codex: { models: [codexModel], additionalModels: [] },
+      },
+    };
     harness.config.patch.mockResolvedValue({ requestId: "fixture", config: expected });
+
     const result = await harness.invokeSync();
-    expect(syncRpc.output.parse(result)).toMatchObject({ dryRun: false, results: [{ status: "ok", written: true }] });
+    expect(syncRpc.output.parse(result)).toMatchObject({
+      dryRun: false,
+      results: [{
+        status: "ok",
+        provider: "codex",
+        target: "models",
+        written: true,
+        clearsAdditionalModels: true,
+      }],
+    });
     expect(harness.config.get).toHaveBeenCalledExactlyOnceWith();
     expect(harness.config.patch).toHaveBeenCalledExactlyOnceWith(expected);
-    // Pre-patch claim plus final record; both list only the source id, never the manual entry.
-    expect(ownership.write.mock.calls).toEqual([
-      ["codex", "models", ["example"]],
-      ["codex", "models", ["example"]],
-    ]);
+  });
+
+  it("syncs Antigravity through the normal entry", async () => {
+    const harness = register({}, { dryRun: false });
+    const expected = {
+      providers: {
+        antigravity: { models: [antigravityModel], additionalModels: [] },
+      },
+    };
+    harness.config.patch.mockResolvedValue({ requestId: "fixture", config: expected });
+
+    expect(syncRpc.output.parse(await harness.invokeSync("antigravity"))).toMatchObject({
+      dryRun: false,
+      results: [{
+        status: "ok",
+        provider: "antigravity",
+        target: "models",
+        added: ["antigravity-example"],
+        written: true,
+      }],
+    });
+    expect(readAntigravitySource).toHaveBeenCalledOnce();
+    expect(readClaudeSource).not.toHaveBeenCalled();
+    expect(readCodexSource).not.toHaveBeenCalled();
+    expect(harness.config.patch).toHaveBeenCalledExactlyOnceWith(expected);
+  });
+
+  it("reports a read-back mismatch after the replacement write", async () => {
+    const harness = register({}, { dryRun: false });
+    harness.config.patch.mockResolvedValue({
+      requestId: "fixture",
+      config: { providers: { codex: { models: [], additionalModels: [] } } },
+    });
+
+    expect((await harness.invokeSync()).results[0]).toMatchObject({
+      status: "error",
+      provider: "codex",
+      error: expect.stringContaining("读回校验不一致"),
+    });
+    expect(harness.config.patch).toHaveBeenCalledOnce();
   });
 
   it("queues a preview RPC behind an in-flight sync RPC", async () => {
-    // Sol review P2, at the entry: the preview handler itself must join the sync queue.
     const harness = register({}, { dryRun: false });
     let releasePatch!: () => void;
     let markStarted!: () => void;
@@ -267,7 +398,6 @@ describe("sync server registration", () => {
     const preview = harness.invoke();
     try {
       for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
-      // Only the sync's own read so far; the preview has not touched config yet.
       expect(harness.config.get).toHaveBeenCalledOnce();
     } finally {
       releasePatch();
@@ -280,9 +410,9 @@ describe("sync server registration", () => {
   it("honors the default dry-run setting through the RPC handler", async () => {
     const harness = register({});
     expect(syncRpc.output.parse(await harness.invokeSync())).toMatchObject({
-      dryRun: true, results: [{ status: "ok", written: false, added: ["example"] }],
+      dryRun: true,
+      results: [{ status: "ok", written: false, added: ["example"] }],
     });
     expect(harness.config.patch).not.toHaveBeenCalled();
-    expect(ownership.write).not.toHaveBeenCalled();
   });
 });

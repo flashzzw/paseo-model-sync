@@ -1,80 +1,32 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { parse as parseToml, type TomlTable } from "smol-toml";
 import { z } from "zod";
 import { effortLabel, type ModelSourceResult, type PaseoModel } from "../../shared/model";
 import { formatZodIssues, fsErrorCode, isMissingFile, readSafeJsonFile } from "../errors";
+
+// Codex serializes Rust `Option` fields as null, so an optional catalog field can be absent or
+// null. Both mean "unset" here.
+const optionalString = z.string().nullish().transform((value) => value ?? undefined);
 
 // Only the catalog fields are accepted into the result; unrelated cache metadata is ignored.
 const CodexCacheSchema = z.object({
   models: z.array(z.object({
     slug: z.string().min(1),
-    display_name: z.string().optional(),
-    description: z.string().optional(),
-    default_reasoning_level: z.string().optional(),
+    display_name: optionalString,
+    description: optionalString,
+    default_reasoning_level: optionalString,
     supported_reasoning_levels: z.array(z.object({
       effort: z.string().min(1),
-      description: z.string().optional(),
-    })).optional(),
-    visibility: z.string().optional(),
+      description: optionalString,
+    })).nullish().transform((value) => value ?? undefined),
+    visibility: optionalString,
   })),
 });
 
-type MultilineDelimiter = '"""' | "'''";
-
-/** Tracks only string boundaries, so instruction text cannot become config syntax. */
-function scanMultilineState(
-  line: string,
-  multiline: MultilineDelimiter | undefined,
-): MultilineDelimiter | undefined {
-  let quote: '"' | "'" | undefined;
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index];
-    if (multiline !== undefined) {
-      if (multiline === '"""' && character === "\\") {
-        // Skip escaped characters in basic strings, including an escaped closing quote.
-        index += 1;
-      } else if (line.startsWith(multiline, index)) {
-        index += 2;
-        // TOML also permits one or two literal quotes immediately before the closing three.
-        while (line[index + 1] === character) index += 1;
-        multiline = undefined;
-      }
-    } else if (quote !== undefined) {
-      if (quote === '"' && character === "\\") index += 1;
-      else if (character === quote) quote = undefined;
-    } else if (character === "#") {
-      break;
-    } else if (line.startsWith('"""', index) || line.startsWith("'''", index)) {
-      multiline = character === '"' ? '"""' : "'''";
-      index += 2;
-    } else if (character === '"' || character === "'") {
-      quote = character;
-    }
-  }
-  return multiline;
-}
-
-/** Reads a single-line model string before the first TOML table. This is not a TOML parser. */
-export function parseCodexTopLevelModel(toml: string): string | undefined {
-  let multiline: MultilineDelimiter | undefined;
-  for (const line of toml.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (multiline === undefined) {
-      if (trimmed.startsWith("[")) break;
-      const match = /^model\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/.exec(trimmed);
-      const value = match?.[1];
-      if (value) {
-        if (value.startsWith("'")) return value.slice(1, -1);
-        try {
-          return JSON.parse(value) as string;
-        } catch {
-          return undefined;
-        }
-      }
-    }
-    multiline = scanMultilineState(line, multiline);
-  }
-  return undefined;
+function parseCodexConfig(toml: string): TomlTable {
+  const withoutBom = toml.startsWith("\uFEFF") ? toml.slice(1) : toml;
+  return parseToml(withoutBom);
 }
 
 /**
@@ -93,7 +45,11 @@ function stripDisplayNamePrefix(description: string | undefined, displayName: st
   return description;
 }
 
-export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoModel[] {
+export function parseCodexModels(
+  cache: unknown,
+  defaultModel?: string,
+  defaultReasoningEffort?: string,
+): PaseoModel[] {
   const parsed = CodexCacheSchema.safeParse(cache);
   if (!parsed.success) {
     throw new Error(`Codex 模型缓存结构无效：${formatZodIssues(parsed.error.issues, "cache")}`);
@@ -103,42 +59,174 @@ export function parseCodexModels(cache: unknown, defaultModel?: string): PaseoMo
     .filter((model) => model.visibility === undefined || model.visibility === "list")
     .map((model) => {
       const description = stripDisplayNamePrefix(model.description, model.display_name);
+      const configuredDefault = model.slug === defaultModel
+        && model.supported_reasoning_levels?.some(({ effort }) => effort === defaultReasoningEffort)
+        ? defaultReasoningEffort
+        : undefined;
       return {
         id: model.slug,
-        label: model.display_name ?? model.slug,
+        label: model.display_name?.trim() ? model.display_name : model.slug,
         ...(description ? { description } : {}),
         ...(model.slug === defaultModel ? { isDefault: true } : {}),
         ...(model.supported_reasoning_levels?.length ? {
           thinkingOptions: model.supported_reasoning_levels.map(({ effort }) => ({
             id: effort,
             label: effortLabel(effort),
-            ...(effort === model.default_reasoning_level ? { isDefault: true } : {}),
+            ...(effort === (configuredDefault ?? model.default_reasoning_level) ? { isDefault: true } : {}),
           })),
         } : {}),
       };
     });
 }
 
-export async function readCodexSource(home: string): Promise<ModelSourceResult> {
-  const cachePath = join(home, ".codex", "models_cache.json");
-  const configPath = join(home, ".codex", "config.toml");
-  const json = await readSafeJsonFile(cachePath);
-  if (!json.ok) return json;
+/**
+ * Normal Codex launches read config.toml. Modern named profiles live in
+ * <name>.config.toml and are only selected through an explicit --profile, which
+ * this source does not receive yet, so magpie.config.toml is deliberately ignored.
+ */
+function codexPaths(home: string, configDir?: string) {
+  const directory = configDir || process.env.CODEX_HOME || join(home, ".codex");
+  return {
+    cachePath: join(directory, "models_cache.json"),
+    configPath: join(directory, "config.toml"),
+  };
+}
 
-  const sources = [cachePath];
-  let defaultModel: string | undefined;
+function resolveCatalogPath(configPath: string, value: string, home: string): string | undefined {
+  if (value === "") return undefined;
+  const expanded = value === "~"
+    ? home
+    : value.startsWith("~/") || (process.platform === "win32" && value.startsWith("~\\"))
+      ? join(home, value.slice(2))
+      : value;
+  return resolve(dirname(configPath), expanded);
+}
+
+type CodexConfig =
+  | { state: "missing" }
+  | { state: "valid"; table: TomlTable }
+  | { state: "error"; error: string };
+
+async function readCodexConfig(configPath: string): Promise<CodexConfig> {
+  let text: string;
   try {
-    defaultModel = parseCodexTopLevelModel(await readFile(configPath, "utf8"));
-    sources.push(configPath);
+    text = await readFile(configPath, "utf8");
   } catch (error) {
-    if (!isMissingFile(error)) {
-      return { ok: false, error: `${configPath}：无法读取（${fsErrorCode(error) ?? "读取失败"}）` };
-    }
+    return isMissingFile(error)
+      ? { state: "missing" }
+      : { state: "error", error: `${configPath}：无法读取（${fsErrorCode(error) ?? "读取失败"}）` };
   }
 
   try {
-    return { ok: true, models: parseCodexModels(json.data, defaultModel), sources };
+    return { state: "valid", table: parseCodexConfig(text) };
+  } catch {
+    return { state: "error", error: `${configPath}：TOML 格式无效` };
+  }
+}
+
+type StringSetting =
+  | { state: "missing" }
+  | { state: "valid"; value: string }
+  | { state: "invalid" };
+
+function stringSetting(table: TomlTable | undefined, key: string): StringSetting {
+  if (table === undefined || !Object.hasOwn(table, key)) return { state: "missing" };
+  const value = table[key];
+  return typeof value === "string" ? { state: "valid", value } : { state: "invalid" };
+}
+
+interface EffectiveCodexSettings {
+  model?: string;
+  modelReasoningEffort?: string;
+  catalogPath?: string;
+}
+
+type EffectiveSettingsResult =
+  | { ok: true; settings: EffectiveCodexSettings }
+  | { ok: false; error: string };
+
+function readEffectiveCodexSettings(
+  table: TomlTable | undefined,
+  configPath: string,
+  home: string,
+): EffectiveSettingsResult {
+  const model = stringSetting(table, "model");
+  if (model.state === "invalid") {
+    return { ok: false, error: `${configPath}：model 必须是字符串` };
+  }
+
+  const effort = stringSetting(table, "model_reasoning_effort");
+  if (effort.state === "invalid") {
+    return { ok: false, error: `${configPath}：model_reasoning_effort 必须是字符串` };
+  }
+
+  const catalog = stringSetting(table, "model_catalog_json");
+  if (catalog.state === "invalid") {
+    return { ok: false, error: `${configPath}：model_catalog_json 必须是字符串` };
+  }
+
+  let catalogPath: string | undefined;
+  if (catalog.state === "valid") {
+    catalogPath = resolveCatalogPath(configPath, catalog.value, home);
+    if (catalogPath === undefined) {
+      return { ok: false, error: `${configPath}：model_catalog_json 不能为空` };
+    }
+  }
+
+  return {
+    ok: true,
+    settings: {
+      ...(model.state === "valid" ? { model: model.value } : {}),
+      ...(effort.state === "valid" ? { modelReasoningEffort: effort.value } : {}),
+      ...(catalogPath === undefined ? {} : { catalogPath }),
+    },
+  };
+}
+
+/**
+ * Paths for a runtime watcher. A valid catalog setting takes precedence over the legacy cache.
+ * Invalid config is represented by watching config.toml itself so a repair triggers a re-read.
+ */
+export async function codexSourcePaths(home: string, configDir?: string): Promise<string[]> {
+  const { cachePath, configPath } = codexPaths(home, configDir);
+  const config = await readCodexConfig(configPath);
+  if (config.state === "error") return [configPath];
+  if (config.state === "missing") return [configPath, cachePath];
+
+  const effective = readEffectiveCodexSettings(config.table, configPath, home);
+  if (!effective.ok) return [configPath];
+  return [configPath, effective.settings.catalogPath ?? cachePath];
+}
+
+export async function readCodexSource(home: string, configDir?: string): Promise<ModelSourceResult> {
+  const { cachePath, configPath } = codexPaths(home, configDir);
+  const config = await readCodexConfig(configPath);
+  if (config.state === "error") return { ok: false, error: config.error };
+
+  const effective = readEffectiveCodexSettings(
+    config.state === "valid" ? config.table : undefined,
+    configPath,
+    home,
+  );
+  if (!effective.ok) return effective;
+
+  const catalogPath = effective.settings.catalogPath ?? cachePath;
+  const json = await readSafeJsonFile(catalogPath);
+  if (!json.ok) return json;
+
+  const sources = config.state === "valid" ? [catalogPath, configPath] : [catalogPath];
+
+  try {
+    return {
+      ok: true,
+      models: parseCodexModels(
+        json.data,
+        effective.settings.model,
+        effective.settings.modelReasoningEffort,
+      ),
+      sources,
+    };
   } catch (error) {
-    return { ok: false, error: `${cachePath}：${error instanceof Error ? error.message : "结构无效"}` };
+    return { ok: false, error: `${catalogPath}：${error instanceof Error ? error.message : "结构无效"}` };
   }
 }

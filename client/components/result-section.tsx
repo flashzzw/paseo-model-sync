@@ -1,13 +1,93 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useTranslation } from "@getpaseo/plugin/client";
-import { Icon, SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { SettingsCard, SettingsRow, SettingsSection } from "@getpaseo/plugin/client/ui";
+import { Fragment, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { diffCounts, isModelDiffField, type OperationResult, type StatusTone } from "../format";
+import type { PreviewModel } from "../../shared/rpc";
+import {
+  diffCounts,
+  isModelDiffField,
+  resultChangeNotices,
+  type OperationResult,
+  type StatusTone,
+} from "../format";
 import { messages } from "../messages";
-import { ActionButton, AlertBox, DiffChips, SourcePathsList, StatusBadge } from "./ui";
+import { ActionButton, AlertBox, DiffChips, NoticeBox, StatusBadge } from "./ui";
 
 type ProviderResult = OperationResult["data"]["results"][number];
+
+const CHANGE_TONE: Record<PreviewModel["change"], StatusTone> = {
+  added: "success",
+  changed: "warning",
+  unchanged: "muted",
+  removed: "danger",
+};
+
+function ChangeTag({ change, theme }: { change: PreviewModel["change"]; theme: PluginTheme }) {
+  const { t } = useTranslation(messages);
+  return <StatusBadge label={t(`diff.${change}`)} tone={CHANGE_TONE[change]} theme={theme} />;
+}
+
+/** One row per model: name, id, thinking levels, and a tag when it changes. */
+function ModelRow({ entry, theme }: { entry: PreviewModel; theme: PluginTheme }) {
+  const { t } = useTranslation(messages);
+  const { model } = entry;
+  const isDefault = model.isDefault === true;
+  const details: string[] = [];
+  if (isDefault) details.push(t("fields.isDefault"));
+  if (model.thinkingOptions && model.thinkingOptions.length > 0) {
+    const defaultOption = model.thinkingOptions.find((option) => option.isDefault);
+    details.push(
+      `${t("fields.thinkingOptions")}: ${model.thinkingOptions.map((option) => option.label).join(" / ")}${
+        defaultOption ? ` (${defaultOption.label})` : ""
+      }`,
+    );
+  }
+  const changedFields = entry.change === "changed" && entry.fields ? entry.fields : [];
+
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 7 }}>
+      <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <Text
+            selectable
+            style={{
+              color: entry.change === "removed" ? theme.colors.foregroundMuted : theme.colors.foreground,
+              fontSize: 13,
+              fontWeight: "600",
+              lineHeight: 18,
+            }}
+          >
+            {model.label}
+          </Text>
+          {isDefault ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+              {t("fields.isDefault")}
+            </Text>
+          ) : null}
+        </View>
+        {model.label !== model.id ? (
+          <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+            {model.id}
+          </Text>
+        ) : null}
+        {changedFields.length > 0 ? (
+          <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+            {t("results.changedFields", {
+              fields: changedFields.map((field) => (isModelDiffField(field) ? t(`fields.${field}`) : field)).join(" / "),
+            })}
+          </Text>
+        ) : null}
+        {details.length > 0 ? (
+          <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+            {details.join(" · ")}
+          </Text>
+        ) : null}
+      </View>
+      {entry.change !== "unchanged" ? <ChangeTag change={entry.change} theme={theme} /> : null}
+    </View>
+  );
+}
 
 function ProviderResultCard({
   result,
@@ -54,119 +134,84 @@ function ProviderResultCard({
       : { label: t("results.outcomeUpToDate"), tone: "muted" };
 
   const counts = diffCounts(result);
-  const formatField = (field: string) =>
-    isModelDiffField(field) ? t(`fields.${field}`) : field;
-
-  const nonEmptyGroups = [
-    { key: "added", label: t("diff.added"), items: result.added },
-    {
-      key: "changed",
-      label: t("diff.changed"),
-      items: result.changed.map(({ id, fields }) => `${id} · ${fields.map(formatField).join(" / ")}`),
-    },
-    { key: "removed", label: t("diff.removed"), items: result.removed },
-    { key: "kept", label: t("diff.kept"), items: result.kept },
-    { key: "unchanged", label: t("diff.unchanged"), items: result.unchanged },
-  ].filter((group) => group.items.length > 0);
-
-  const toggleLabel = expanded ? t("results.hideDetails") : t("results.showDetails");
+  const changeNotices = resultChangeNotices(result, isPreview);
+  const visible = result.models.filter((entry) => expanded || entry.change !== "unchanged");
+  const unchangedCount = result.models.length - visible.length;
 
   return (
     <View>
-      <SettingsRow
-        label={providerName}
-        hint={t("providersSection.targetMeta", { target: t(`targets.${result.target}`) })}
-      >
+      <SettingsRow label={providerName}>
         <StatusBadge label={outcome.label} tone={outcome.tone} theme={theme} />
       </SettingsRow>
 
-      <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 10 }}>
+      <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 12 }}>
         <DiffChips counts={counts} theme={theme} />
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          accessibilityLabel={t("a11y.toggleDetails", {
-            action: toggleLabel,
-            provider: providerName,
-          })}
-          onPress={() => setExpanded((value) => !value)}
-          style={({ pressed }) => ({
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            alignSelf: "flex-start",
-            minHeight: 32,
-            paddingVertical: 4,
-            opacity: pressed ? 0.65 : 1,
-          })}
-        >
-          <Icon
-            name={expanded ? "chevron-up" : "chevron-down"}
-            size={15}
-            color={theme.colors.foregroundMuted}
-          />
-          <Text
+        {changeNotices.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            {changeNotices.map((notice) => (
+              <NoticeBox key={notice} message={t(`results.changeNotices.${notice}`)} theme={theme} />
+            ))}
+          </View>
+        ) : null}
+
+        {result.models.length === 0 ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 19 }}>
+            {t("results.noModelsInSource")}
+          </Text>
+        ) : (
+          <View
             style={{
-              color: theme.colors.foregroundMuted,
-              fontSize: 13,
-              fontWeight: "500",
-              lineHeight: 18,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface1,
+              paddingHorizontal: 12,
+              paddingVertical: 4,
             }}
           >
-            {toggleLabel}
-          </Text>
-        </Pressable>
-
-        {expanded ? (
-          <View style={{ gap: 12, paddingTop: 2 }}>
-            {nonEmptyGroups.length > 0 ? (
-              nonEmptyGroups.map((group) => (
-                <View key={group.key} style={{ gap: 4 }}>
-                  <Text
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: 12,
-                      fontWeight: "600",
-                      lineHeight: 18,
-                    }}
-                  >
-                    {t("results.groupHeading", { label: group.label, count: group.items.length })}
-                  </Text>
-                  <View
-                    style={{
-                      paddingHorizontal: 10,
-                      paddingVertical: 8,
-                      borderRadius: 8,
-                      backgroundColor: theme.colors.surface2,
-                    }}
-                  >
-                    <Text
-                      selectable
-                      style={{
-                        color: theme.colors.foreground,
-                        fontSize: 13,
-                        lineHeight: 20,
-                      }}
-                    >
-                      {group.items.join("\n")}
-                    </Text>
-                  </View>
-                </View>
-              ))
-            ) : (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, lineHeight: 19 }}>
-                {t("results.noModelsInSource")}
-              </Text>
-            )}
-
-            <SourcePathsList
-              label={t("providersSection.sourcesLabel")}
-              paths={result.sources}
-              emptyLabel={t("providersSection.noSources")}
-              theme={theme}
-            />
+            {visible.map((entry, index) => (
+              <Fragment key={entry.model.id}>
+                {index > 0 ? (
+                  <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+                ) : null}
+                <ModelRow entry={entry} theme={theme} />
+              </Fragment>
+            ))}
+            {unchangedCount > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
+                onPress={() => setExpanded((value) => !value)}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  minHeight: 32,
+                  opacity: pressed ? 0.65 : 1,
+                })}
+              >
+                <Text
+                  style={{
+                    color: theme.colors.foregroundMuted,
+                    fontSize: 12,
+                    fontWeight: "500",
+                    lineHeight: 17,
+                  }}
+                >
+                  {expanded
+                    ? t("results.hideUnchanged")
+                    : t("results.showUnchanged", { count: unchangedCount })}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
+        )}
+
+        {!isPreview && result.sources.length > 0 ? (
+          <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+            {t("providersSection.sourcesLabel")}: {result.sources.join(", ")}
+          </Text>
         ) : null}
       </View>
     </View>

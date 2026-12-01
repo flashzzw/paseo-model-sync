@@ -3,7 +3,7 @@ import { useTranslation } from "@getpaseo/plugin/client";
 import { SettingsCard, SettingsRow, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import type { ProviderRuntimeStatus } from "../../shared/rpc";
-import type { SyncProvider, SyncTarget } from "../../shared/settings";
+import type { SyncProvider } from "../../shared/settings";
 import { formatTimestamp, phaseTone } from "../format";
 import { messages } from "../messages";
 import { ActionButton, AlertBox, DiffChips, SourcePathsList, StatusBadge } from "./ui";
@@ -11,7 +11,6 @@ import { ActionButton, AlertBox, DiffChips, SourcePathsList, StatusBadge } from 
 export interface ProviderCardProps {
   provider: SyncProvider;
   enabled: boolean;
-  target: SyncTarget;
   dryRun: boolean;
   runtime?: ProviderRuntimeStatus;
   busy: boolean;
@@ -28,7 +27,6 @@ export interface ProviderCardProps {
 export function ProviderCard({
   provider,
   enabled,
-  target,
   dryRun,
   runtime,
   busy,
@@ -43,7 +41,6 @@ export function ProviderCard({
 }: ProviderCardProps) {
   const { t, locale } = useTranslation(messages);
   const providerName = t(`providers.${provider}`);
-  const targetLabel = t(`targets.${target}`);
   const phase = runtime?.phase ?? "idle";
   const badgeLabel = enabled ? t(`phases.${phase}`) : t("phases.disabled");
   const badgeTone = phaseTone(phase, enabled);
@@ -63,7 +60,7 @@ export function ProviderCard({
     <SettingsCard>
       <SettingsSwitch
         label={providerName}
-        hint={enabled ? t("providersSection.targetMeta", { target: targetLabel }) : t("providersSection.disabledHint")}
+        hint={enabled ? t("providersSection.targetMeta") : t("providersSection.disabledHint")}
         value={enabled}
         disabled={busy}
         onValueChange={onToggle}
@@ -84,16 +81,7 @@ export function ProviderCard({
               />
             ) : null}
 
-            {runtime?.counts ? (
-              <DiffChips counts={runtime.counts} theme={theme} />
-            ) : runtime?.summary ? (
-              <Text
-                selectable
-                style={{ color: theme.colors.foreground, fontSize: 13, lineHeight: 19 }}
-              >
-                {runtime.summary}
-              </Text>
-            ) : null}
+            {runtime?.counts ? <DiffChips counts={runtime.counts} theme={theme} /> : null}
 
             <SourcePathsList
               label={t("providersSection.sourcesLabel")}

@@ -1,7 +1,7 @@
 import { defineRpc, type RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
-import { DiffCountsSchema } from "./model";
-import { SYNC_PROVIDERS, SYNC_TARGETS } from "./settings";
+import { DiffCountsSchema, MODEL_DIFF_FIELDS, PaseoModelSchema } from "./model";
+import { SYNC_PROVIDERS } from "./settings";
 
 export const RUNTIME_PHASES = [
   "idle",
@@ -28,7 +28,7 @@ export type ProviderRuntimeStatus = z.output<typeof runtimeStatusSchema>;
 const providerStatusSchema = z.object({
   provider: z.enum(SYNC_PROVIDERS),
   enabled: z.boolean(),
-  target: z.enum(SYNC_TARGETS),
+  target: z.literal("models"),
   runtime: runtimeStatusSchema.optional(),
 });
 
@@ -45,17 +45,33 @@ export const statusRpc = defineRpc({
   }),
 });
 
+export const MODEL_CHANGE_KINDS = ["added", "changed", "unchanged", "removed"] as const;
+export type ModelChangeKind = (typeof MODEL_CHANGE_KINDS)[number];
+
+/** One model as it will appear in Paseo after the sync, or as it stands before removal. */
+export const previewModelSchema = z.object({
+  change: z.enum(MODEL_CHANGE_KINDS),
+  model: PaseoModelSchema,
+  // Present only for `changed`.
+  fields: z.array(z.enum(MODEL_DIFF_FIELDS)).optional(),
+});
+export type PreviewModel = z.output<typeof previewModelSchema>;
+
 const previewOkSchema = z.object({
   status: z.literal("ok"),
   provider: z.enum(SYNC_PROVIDERS),
-  target: z.enum(SYNC_TARGETS),
+  target: z.literal("models"),
   sources: z.array(z.string()),
   summary: z.string(),
+  /** The complete ordered catalog Paseo will hold after the sync, followed by what it removes. */
+  models: z.array(previewModelSchema),
   added: z.array(z.string()),
   removed: z.array(z.string()),
   changed: z.array(z.object({ id: z.string(), fields: z.array(z.string()) })),
   unchanged: z.array(z.string()),
   kept: z.array(z.string()),
+  reordered: z.boolean().optional(),
+  clearsAdditionalModels: z.boolean().optional(),
 });
 
 const skippedSchema = z.object({
@@ -103,3 +119,4 @@ export type PreviewOutput = RpcOutput<typeof previewRpc>;
 export type SyncOutput = RpcOutput<typeof syncRpc>;
 export type PreviewProviderResult = PreviewOutput["results"][number];
 export type SyncProviderResult = SyncOutput["results"][number];
+export type ModelChangeFields = z.output<typeof previewModelSchema>["fields"];

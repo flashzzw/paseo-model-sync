@@ -21,7 +21,7 @@ const AUTO_SYNC_FAILURE_ERROR = "自动同步执行失败，稍后将重试；�
 export interface AutoSyncDependencies {
   readPreferences(): Promise<ModelSyncPreferences>;
   readSource(provider: SyncProvider): Promise<ModelSourceResult>;
-  paths(provider: SyncProvider): string[];
+  paths(provider: SyncProvider): string[] | Promise<string[]>;
   execute(
     provider: SyncProvider,
     source: ValidSource,
@@ -46,13 +46,17 @@ interface ProviderState {
   running: Promise<void> | undefined;
 }
 
+function samePaths(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((path, i) => path === b[i]);
+}
+
 /** Owns detection, coalescing, retries and cancellation; only execute may perform a write. */
 export function createAutoSync(deps: AutoSyncDependencies) {
   const stamp = deps.stamp ?? sourceStamp;
   const timestamp = () => (deps.now?.() ?? new Date()).toISOString();
   const states = new Map<SyncProvider, ProviderState>(
     SYNC_PROVIDERS.map((provider) => [provider, {
-      status: { phase: "idle", sources: deps.paths(provider) },
+      status: { phase: "idle", sources: [] },
       generation: 0,
       key: "",
       enabled: false,
@@ -112,12 +116,21 @@ export function createAutoSync(deps: AutoSyncDependencies) {
     try {
       const preferences = await deps.readPreferences();
       if (!active() || providerPreferenceKey(preferences, provider) !== state.key) return;
-      const before = await stamp(deps.paths(provider));
+      const paths = await deps.paths(provider);
+      if (!active()) return;
+      if (!state.stop || !samePaths(paths, state.status.sources)) {
+        state.stop?.();
+        state.stop = (deps.watch ?? watchSourceFiles)(paths, () => schedule(provider));
+        setStatus(state, { sources: paths });
+      }
+      const before = await stamp(paths);
+      // config.toml may point to a different catalog while we are reading either file.
+      const stable = async () => samePaths(paths, await deps.paths(provider)) && before === await stamp(paths);
       const source = await deps.readSource(provider);
       // A short second sample also covers editors that truncate and rewrite in place.
       const settled = await waitForStability(state);
       if (!settled || !active()) return;
-      if (before !== await stamp(deps.paths(provider))) {
+      if (!await stable()) {
         setStatus(state, { phase: "waiting" });
         schedule(provider);
         return;
@@ -148,9 +161,9 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       const current = async () =>
         active() &&
         providerPreferenceKey(await deps.readPreferences(), provider) === state.key &&
-        before === await stamp(deps.paths(provider)) &&
+        await stable() &&
         active();
-      // A failed/cancelled execution may already have changed config or ownership. The earlier
+      // A failed/cancelled execution may already have changed config. The earlier
       // successful source must not suppress recovery if the user restores that source later.
       state.fingerprint = "";
       const result = await deps.execute(provider, source, preferences, current);
@@ -209,7 +222,6 @@ export function createAutoSync(deps: AutoSyncDependencies) {
           counts: undefined,
         });
         if (state.enabled) {
-          state.stop = (deps.watch ?? watchSourceFiles)(deps.paths(provider), () => schedule(provider));
           schedule(provider);
         }
       }
@@ -220,7 +232,7 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       return {
         ...status,
         ...(status.counts ? { counts: { ...status.counts } } : {}),
-        sources: [...deps.paths(provider)],
+        sources: [...status.sources],
       };
     },
 

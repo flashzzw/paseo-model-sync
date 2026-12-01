@@ -7,9 +7,8 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
 import { Text, View } from "react-native";
-import { SYNC_PROVIDERS, targetFor, type SyncTarget } from "../shared/settings";
+import { SYNC_PROVIDERS } from "../shared/settings";
 import { ProviderCard } from "./components/provider-card";
 import { OperationResultsSection } from "./components/result-section";
 import { ActionButton, AlertBox, StatusBadge } from "./components/ui";
@@ -40,18 +39,12 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
     isPendingOperation,
     dismissResult,
   } = controller;
-  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const mutedTextStyle = {
     color: theme.colors.foregroundMuted,
     fontSize: 13,
     lineHeight: 19,
   };
-
-  const targetOptions: readonly { label: string; value: SyncTarget }[] = [
-    { label: t("targets.additionalModels"), value: "additionalModels" },
-    { label: t("targets.models"), value: "models" },
-  ];
 
   const overviewState: { label: string; hint: string; tone: StatusTone } = !values
     ? {
@@ -313,13 +306,11 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
               {SYNC_PROVIDERS.map((provider) => {
                 const statusEntry = runtimeByProvider.get(provider);
                 const enabled = settings.values[provider];
-                const target = targetFor(settings.values, provider);
                 return (
                   <ProviderCard
                     key={provider}
                     provider={provider}
                     enabled={enabled}
-                    target={target}
                     dryRun={settings.values.dryRun}
                     runtime={statusEntry?.runtime}
                     busy={busy}
@@ -335,41 +326,6 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                 );
               })}
             </View>
-          </SettingsSection>
-
-          <SettingsSection title={t("advanced.title")}>
-            <SettingsCard>
-              <SettingsAction
-                label={t("advanced.targetActionLabel")}
-                hint={t("advanced.targetActionHint")}
-                actionLabel={advancedOpen ? t("advanced.collapse") : t("advanced.expand")}
-                onPress={() => setAdvancedOpen((open) => !open)}
-              />
-              {advancedOpen ? (
-                <>
-                  <SettingsSelect<SyncTarget>
-                    label={t("advanced.claudeTargetLabel")}
-                    hint={t("advanced.claudeTargetHint")}
-                    value={settings.values.claudeTarget}
-                    options={targetOptions}
-                    disabled={busy}
-                    onValueChange={(claudeTarget) => void save({ claudeTarget })}
-                  />
-                  <SettingsSelect<SyncTarget>
-                    label={t("advanced.codexTargetLabel")}
-                    hint={t("advanced.codexTargetHint")}
-                    value={settings.values.codexTarget}
-                    options={targetOptions}
-                    disabled={busy}
-                    onValueChange={(codexTarget) => void save({ codexTarget })}
-                  />
-                  <SettingsRow
-                    label={t("advanced.switchNoteLabel")}
-                    hint={t("advanced.switchNoteHint")}
-                  />
-                </>
-              ) : null}
-            </SettingsCard>
           </SettingsSection>
         </>
       )}

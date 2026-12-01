@@ -8,8 +8,8 @@ export const PaseoThinkingOptionSchema = z.object({
 });
 
 export const PaseoModelSchema = z.object({
-  id: z.string(),
-  label: z.string(),
+  id: z.string().min(1),
+  label: z.string().min(1),
   description: z.string().optional(),
   isDefault: z.boolean().optional(),
   thinkingOptions: z.array(PaseoThinkingOptionSchema).optional(),

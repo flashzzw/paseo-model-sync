@@ -1,7 +1,7 @@
 {
   "id": "model-sync",
   "name": "Model Sync",
-  "description": "One-way sync local Claude Code and Codex model catalogs into Paseo, with diff previews and optional auto-sync.",
+  "description": "Replace Paseo model catalogs from Claude Code, Codex and Antigravity settings, with previews and optional auto-sync.",
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
     "paseo": ">=0.17.3"

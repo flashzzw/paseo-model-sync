@@ -3,7 +3,7 @@ import { buildPreview, type PreviewDependencies } from "../server/engine";
 import { previewRpc } from "../shared/rpc";
 import { modelSyncSettings } from "../shared/settings";
 
-function dependencies() {
+function dependencies(config: unknown = {}) {
   return {
     preferences: modelSyncSettings.schema.parse({}),
     readSource: vi.fn<PreviewDependencies["readSource"]>().mockResolvedValue({
@@ -11,15 +11,31 @@ function dependencies() {
       models: [{ id: "example", label: "Example" }],
       sources: ["/fixture/.codex/models_cache.json"],
     }),
-    readCurrent: vi.fn<PreviewDependencies["readCurrent"]>().mockResolvedValue(undefined),
-    readOwned: vi.fn<PreviewDependencies["readOwned"]>().mockResolvedValue(undefined),
+    readConfig: vi.fn<PreviewDependencies["readConfig"]>().mockResolvedValue(
+      config as Awaited<ReturnType<PreviewDependencies["readConfig"]>>,
+    ),
   };
 }
 
 describe("buildPreview", () => {
-  it("returns a valid read-only diff and passes the provider and target to readers", async () => {
-    const deps = dependencies();
-    deps.readCurrent.mockResolvedValue([{ id: "custom", label: "Custom" }]);
+  it("exposes the schema constraints for provider selection and mandatory dry-run output", () => {
+    expect(previewRpc.input.parse({})).toEqual({});
+    expect(previewRpc.input.safeParse({ provider: "other" }).success).toBe(false);
+    expect(previewRpc.output.safeParse({ dryRun: false, results: [] }).success).toBe(false);
+  });
+
+  it("previews the complete catalog Paseo will hold, with each model's change kind", async () => {
+    const deps = dependencies({
+      providers: {
+        codex: {
+          models: [
+            { id: "custom", label: "Custom" },
+            { id: "example", label: "Edited in Paseo" },
+          ],
+        },
+      },
+    });
+
     const result = await buildPreview(deps, { provider: "codex" });
     expect(previewRpc.output.parse(result)).toEqual({
       dryRun: true,
@@ -28,81 +44,146 @@ describe("buildPreview", () => {
         provider: "codex",
         target: "models",
         sources: ["/fixture/.codex/models_cache.json"],
-        summary: "新增 1，更新 0，移除 0，保留 1，未变 0",
-        added: ["example"],
-        removed: [],
-        changed: [],
+        summary: "新增 0，更新 1，移除 1，保留 0，未变 0",
+        models: [
+          { change: "changed", model: { id: "example", label: "Example" }, fields: ["label"] },
+          { change: "removed", model: { id: "custom", label: "Custom" } },
+        ],
+        added: [],
+        removed: ["custom"],
+        changed: [{ id: "example", fields: ["label"] }],
         unchanged: [],
-        kept: ["custom"],
+        kept: [],
       }],
     });
-    expect(result.results[0]).not.toHaveProperty("next");
+    expect(previewRpc.output.parse(result)).toEqual(result);
     expect(deps.readSource).toHaveBeenCalledExactlyOnceWith("codex");
-    expect(deps.readCurrent).toHaveBeenCalledExactlyOnceWith("codex", "models");
-    expect(deps.readOwned).toHaveBeenCalledExactlyOnceWith("codex", "models");
+    expect(deps.readConfig).toHaveBeenCalledExactlyOnceWith();
   });
 
-  it("honors the configured target but stays dry-run even if the preference is false", async () => {
-    const deps = dependencies();
-    deps.preferences = modelSyncSettings.schema.parse({ dryRun: false, codexTarget: "additionalModels" });
-    const result = await buildPreview(deps, { provider: "codex" });
-    expect(result.dryRun).toBe(true);
-    expect(result.results[0]).toMatchObject({ status: "ok", target: "additionalModels" });
-    expect(deps.readCurrent).toHaveBeenCalledExactlyOnceWith("codex", "additionalModels");
-  });
-
-  it.each(["claude", "codex"] as const)("skips a disabled %s without reading anything", async (provider) => {
-    const deps = dependencies();
-    deps.preferences[provider] = false;
-    expect(await buildPreview(deps, { provider })).toEqual({
-      dryRun: true,
-      results: [{ status: "skipped", provider, reason: "已在设置中停用" }],
+  it("reports order-only changes", async () => {
+    const deps = dependencies({
+      providers: { codex: { models: [{ id: "a", label: "A" }, { id: "b", label: "B" }] } },
     });
-    expect(deps.readSource).not.toHaveBeenCalled();
-    expect(deps.readCurrent).not.toHaveBeenCalled();
-    expect(deps.readOwned).not.toHaveBeenCalled();
+    deps.readSource.mockResolvedValue({
+      ok: true,
+      models: [{ id: "b", label: "B" }, { id: "a", label: "A" }],
+      sources: [],
+    });
+
+    expect((await buildPreview(deps, { provider: "codex" })).results[0]).toMatchObject({
+      status: "ok",
+      added: [],
+      removed: [],
+      changed: [],
+      unchanged: ["b", "a"],
+      reordered: true,
+    });
   });
 
-  it("previews Claude through the normal readers with the additionalModels target", async () => {
-    const deps = dependencies();
-    const result = await buildPreview(deps, { provider: "claude" });
-    expect(previewRpc.output.parse(result)).toMatchObject({
-      dryRun: true,
-      results: [{ status: "ok", provider: "claude", target: "additionalModels", added: ["example"] }],
+  it("reports legacy additionalModels cleanup even when models already match", async () => {
+    const deps = dependencies({
+      providers: {
+        codex: {
+          models: [{ id: "example", label: "Example" }],
+          additionalModels: [{ id: "example", label: "Example" }],
+        },
+      },
     });
-    expect(deps.readSource).toHaveBeenCalledExactlyOnceWith("claude");
-    expect(deps.readCurrent).toHaveBeenCalledExactlyOnceWith("claude", "additionalModels");
-    expect(deps.readOwned).toHaveBeenCalledExactlyOnceWith("claude", "additionalModels");
+
+    expect((await buildPreview(deps, { provider: "codex" })).results[0]).toMatchObject({
+      status: "ok",
+      added: [],
+      removed: [],
+      changed: [],
+      unchanged: ["example"],
+      clearsAdditionalModels: true,
+    });
+  });
+
+  it("reports a no-op without optional change flags", async () => {
+    const deps = dependencies({
+      providers: { codex: { models: [{ id: "example", label: "Example" }] } },
+    });
+
+    const result = (await buildPreview(deps, { provider: "codex" })).results[0]!;
+    expect(result).toMatchObject({
+      status: "ok",
+      added: [],
+      removed: [],
+      changed: [],
+      unchanged: ["example"],
+    });
+    expect(result).not.toHaveProperty("reordered");
+    expect(result).not.toHaveProperty("clearsAdditionalModels");
   });
 
   it("previews every provider in settings order when none is selected", async () => {
     const deps = dependencies();
     const result = await buildPreview(deps, {});
+
     expect(result.results.map(({ status, provider }) => ({ status, provider }))).toEqual([
       { status: "ok", provider: "claude" },
       { status: "ok", provider: "codex" },
+      { status: "ok", provider: "antigravity" },
     ]);
-    expect(deps.readSource.mock.calls).toEqual([["claude"], ["codex"]]);
+    expect(deps.readSource.mock.calls).toEqual([
+      ["claude"],
+      ["codex"],
+      ["antigravity"],
+    ]);
     expect(previewRpc.output.safeParse(result).success).toBe(true);
   });
 
-  it("reports a source read failure without reading current config or ownership", async () => {
+  it.each(["claude", "codex", "antigravity"] as const)(
+    "skips a disabled %s before reading source or config",
+    async (provider) => {
+      const deps = dependencies();
+      deps.preferences[provider] = false;
+      expect(await buildPreview(deps, { provider })).toEqual({
+        dryRun: true,
+        results: [{ status: "skipped", provider, reason: "已在设置中停用" }],
+      });
+      expect(deps.readSource).not.toHaveBeenCalled();
+      expect(deps.readConfig).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reports source failures before reading current config", async () => {
     const deps = dependencies();
     deps.readSource.mockResolvedValue({ ok: false, error: "models_cache.json: missing" });
-    const result = await buildPreview(deps, { provider: "codex" });
-    expect(previewRpc.output.parse(result)).toEqual({
+
+    expect(await buildPreview(deps, { provider: "codex" })).toEqual({
       dryRun: true,
-      results: [{ status: "error", provider: "codex", error: "models_cache.json: missing" }],
+      results: [{
+        status: "error",
+        provider: "codex",
+        error: "models_cache.json: missing",
+      }],
     });
-    expect(deps.readCurrent).not.toHaveBeenCalled();
-    expect(deps.readOwned).not.toHaveBeenCalled();
+    expect(deps.readConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      config: { providers: { codex: { models: [{ id: "missing-label" }] } } },
+      error: /codex \/ models/,
+    },
+    {
+      config: { providers: { codex: { additionalModels: [{ id: "missing-label" }] } } },
+      error: /codex \/ additionalModels/,
+    },
+  ])("reports invalid current config without leaking details: %j", async ({ config, error }) => {
+    const deps = dependencies(config);
+    const result = (await buildPreview(deps, { provider: "codex" })).results[0]!;
+    expect(result).toMatchObject({ status: "error", provider: "codex" });
+    expect(result).toEqual(expect.objectContaining({ error: expect.stringMatching(error) }));
   });
 
   it.each([
     ["readSource", "无法读取本地模型源"],
-    ["readCurrent", "无法读取 Paseo 当前模型配置（codex / models）"],
-    ["readOwned", "无法读取同步记录文件"],
-  ] as const)("reports a rejected %s as a provider error without leaking exception values", async (reader, error) => {
+    ["readConfig", "无法读取 Paseo 当前模型配置（codex / models）"],
+  ] as const)("redacts a rejected %s", async (reader, error) => {
     const deps = dependencies();
     deps[reader].mockRejectedValue(new Error("Reader unavailable"));
     expect(await buildPreview(deps, { provider: "codex" })).toEqual({
@@ -111,60 +192,20 @@ describe("buildPreview", () => {
     });
   });
 
-  it("passes ownership through to the diff without removing unowned models", async () => {
-    const deps = dependencies();
-    deps.readCurrent.mockResolvedValue([
-      { id: "old", label: "Old" },
-      { id: "custom", label: "Custom" },
-      { id: "example", label: "Previous label" },
-    ]);
-    deps.readOwned.mockResolvedValue(["old", "example"]);
-    const result = await buildPreview(deps, { provider: "codex" });
-    expect(result.results[0]).toMatchObject({
-      status: "ok",
-      added: [],
-      removed: ["old"],
-      kept: ["custom"],
-      changed: [{ id: "example", fields: ["label"] }],
-    });
-  });
-
-  it("validates provider selection and the mandatory dry-run result", () => {
-    expect(previewRpc.input.parse({})).toEqual({});
-    expect(previewRpc.input.safeParse({ provider: "other" }).success).toBe(false);
-    expect(previewRpc.output.safeParse({ dryRun: false, results: [] }).success).toBe(false);
-  });
-
-  it("reports duplicate source ids as an error even when only the later entry is default", async () => {
-    const deps = dependencies();
-    deps.readCurrent.mockResolvedValue([{ id: "manual", label: "Manual", isDefault: true }]);
+  it("reports duplicate source IDs", async () => {
+    const deps = dependencies({ providers: { codex: { models: [] } } });
     deps.readSource.mockResolvedValue({
       ok: true,
       models: [
         { id: "example", label: "First" },
         { id: "example", label: "Second", isDefault: true },
       ],
-      sources: ["/fixture/.codex/models_cache.json"],
+      sources: [],
     });
 
-    const result = await buildPreview(deps, { provider: "codex" });
-    expect(previewRpc.output.parse(result)).toEqual({
-      dryRun: true,
-      results: [{ status: "error", provider: "codex", error: "源模型列表包含重复 ID" }],
-    });
-  });
-
-  it("reports duplicate current ids as an error", async () => {
-    const deps = dependencies();
-    deps.readCurrent.mockResolvedValue([
-      { id: "manual", label: "First" },
-      { id: "manual", label: "Second" },
-    ]);
-
-    const result = await buildPreview(deps, { provider: "codex" });
-    expect(previewRpc.output.parse(result)).toEqual({
-      dryRun: true,
-      results: [{ status: "error", provider: "codex", error: "Paseo 当前配置包含重复 ID" }],
+    expect((await buildPreview(deps, { provider: "codex" })).results[0]).toMatchObject({
+      status: "error",
+      error: "源模型列表包含重复 ID",
     });
   });
 });

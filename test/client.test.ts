@@ -5,6 +5,7 @@ import {
   formatTimestamp,
   isModelDiffField,
   phaseTone,
+  resultChangeNotices,
   summarizeOperationToast,
 } from "../client/format";
 import { messages } from "../client/messages";
@@ -41,6 +42,27 @@ describe("client translations", () => {
     expect(() => messages.message("screen.title")).not.toThrow();
     expect(() => messages.message("diff.chipAdded", { count: 3 })).not.toThrow();
     expect(() => messages.message("overview.statusErrorMessage", { error: "offline" })).not.toThrow();
+  });
+
+  it("lists all supported providers and describes full-replacement sync", () => {
+    const en = messages.resources.en;
+    const zh = messages.resources.zh as unknown as typeof en;
+
+    expect(Object.keys(en.providers)).toEqual([
+      "claude",
+      "codex",
+      "antigravity",
+    ]);
+    expect(Object.keys(zh.providers)).toEqual([
+      "claude",
+      "codex",
+      "antigravity",
+    ]);
+    expect(en.providers.antigravity).toBe("Antigravity");
+    expect(en).not.toHaveProperty("targets");
+    expect(zh).not.toHaveProperty("targets");
+    expect(en.providersSection.info).toContain("replaces");
+    expect(zh.providersSection.info).toContain("替换");
   });
 });
 
@@ -82,6 +104,19 @@ describe("client format helpers", () => {
     ).toEqual({ added: 1, changed: 1, removed: 0, kept: 2, unchanged: 1 });
   });
 
+  it("describes optional cleanup and ordering changes and accepts older payloads", () => {
+    expect(resultChangeNotices({}, true)).toEqual([]);
+    expect(resultChangeNotices({ reordered: false, clearsAdditionalModels: false }, false)).toEqual([]);
+    expect(resultChangeNotices({ reordered: true }, true)).toEqual(["reorderedPreview"]);
+    expect(resultChangeNotices({ reordered: true }, false)).toEqual(["reorderedApplied"]);
+    expect(resultChangeNotices({ clearsAdditionalModels: true }, true)).toEqual([
+      "cleanupPreview",
+    ]);
+    expect(
+      resultChangeNotices({ clearsAdditionalModels: true, reordered: true }, false),
+    ).toEqual(["cleanupApplied", "reorderedApplied"]);
+  });
+
   it("picks accurate toast summaries for preview, dry-run sync, sync, up-to-date, and partial error", () => {
     expect(
       summarizeOperationToast({
@@ -108,6 +143,7 @@ describe("client format helpers", () => {
             target: "models",
             sources: [],
             summary: "",
+            models: [{ change: "added", model: { id: "a", label: "A" } }],
             added: ["a"],
             removed: [],
             changed: [],
@@ -130,6 +166,7 @@ describe("client format helpers", () => {
             target: "models",
             sources: [],
             summary: "",
+            models: [{ change: "unchanged", model: { id: "a", label: "A" } }],
             added: [],
             removed: [],
             changed: [],

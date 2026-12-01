@@ -1,14 +1,12 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { previewRpc, statusRpc, syncRpc } from "./shared/rpc";
-import { modelSyncSettings, targetFor, type ModelSyncPreferences, type SyncProvider } from "./shared/settings";
+import { modelSyncSettings, type ModelSyncPreferences, type SyncProvider } from "./shared/settings";
 import { createAutoSync } from "./server/auto-sync";
 import { withLocalPaseo } from "./server/connection";
-import { readCurrentModels } from "./server/current";
 import { buildPreview, createOperationQueue, executeSync } from "./server/engine";
 import {
   buildInvalidStatus,
   buildStatus,
-  createRuntimeOwnership,
   paseoHome,
   readRuntimeSource,
   runtimeDependencies,
@@ -19,7 +17,6 @@ const INVALID_SETTINGS_ERROR = "同步设置无效，请重新加载或重置设
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(modelSyncSettings);
-  const ownership = createRuntimeOwnership();
   const queue = createOperationQueue();
   let stopped = false;
 
@@ -43,8 +40,7 @@ export default function contribute(server: PluginServerContext) {
       const latest = await readPreferences();
       return (
         latest[provider] &&
-        latest.dryRun === preferences.dryRun &&
-        targetFor(latest, provider) === targetFor(preferences, provider)
+        latest.dryRun === preferences.dryRun
       );
     } catch {
       return false;
@@ -61,7 +57,7 @@ export default function contribute(server: PluginServerContext) {
         return withLocalPaseo(paseoHome(), async (paseo) => {
           const result = await executeSync(
             {
-              ...runtimeDependencies(paseo, preferences, ownership),
+              ...runtimeDependencies(paseo, preferences),
               readSource: async () => source,
               canWrite: current,
             },
@@ -94,22 +90,17 @@ export default function contribute(server: PluginServerContext) {
     }
     return {
       ...status,
-      providers: status.providers.map((provider) => ({
+      providers: await Promise.all(status.providers.map(async (provider) => ({
         ...provider,
-        runtime: auto.status(provider.provider),
-      })),
+        runtime: { ...auto.status(provider.provider), sources: await sourcePaths(provider.provider) },
+      }))),
     };
   });
 
   server.handle(previewRpc, async (input, { paseo }) =>
     queue.run(async () => {
-      const deps = runtimeDependencies(paseo, await readPreferences(), ownership);
-      const result = await buildPreview({
-        preferences: deps.preferences,
-        readSource: deps.readSource,
-        readCurrent: async (provider, target) => readCurrentModels(await deps.readConfig(), provider, target),
-        readOwned: (provider, target) => ownership.read(provider, target),
-      }, input);
+      const deps = runtimeDependencies(paseo, await readPreferences());
+      const result = await buildPreview(deps, input);
       for (const item of result.results) {
         auto.record(item.provider, item.status === "ok" ? { ...item, written: false } : item, true);
       }
@@ -121,7 +112,7 @@ export default function contribute(server: PluginServerContext) {
     queue.run(async () => {
       // Settings are read inside the shared queue, so an earlier toggle cannot leave stale writes queued.
       const preferences = await readPreferences();
-      const deps = runtimeDependencies(paseo, preferences, ownership);
+      const deps = runtimeDependencies(paseo, preferences);
       const fingerprints = new Map<SyncProvider, string>();
       const result = await executeSync(
         {

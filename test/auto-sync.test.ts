@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 
 function harness() {
-  let preferences = modelSyncSettings.schema.parse({ autoSync: true });
+  let preferences = modelSyncSettings.schema.parse({ autoSync: true, antigravity: false });
   const callbacks = new Map<SyncProvider, () => void>();
   const deps: AutoSyncDependencies = {
     readPreferences: vi.fn(async () => preferences),
@@ -30,6 +30,7 @@ function harness() {
     execute: vi.fn<AutoSyncDependencies["execute"]>(async (provider, source, _preferences, current) => {
       if (!await current()) return { status: "skipped", provider, reason: "cancelled" };
       return { status: "ok", provider, target: "models", sources: source.sources, summary: "checked",
+        models: source.models.map(model => ({ change: "unchanged" as const, model })),
         added: [], removed: [], changed: [], kept: [], unchanged: source.models.map(m => m.id), written: false };
     }),
   };
@@ -46,7 +47,6 @@ describe("automatic synchronization", () => {
   it("reconciles a reverted source after an older in-flight patch finishes", async () => {
     const h = harness();
     let config: CurrentModelsConfig = {};
-    let owned: string[] | undefined;
     let release!: () => void;
     vi.mocked(h.deps.readSource).mockResolvedValue({ok:true,models:[{id:"a",label:"A"}],sources:[]});
     vi.mocked(h.deps.execute).mockImplementation(async (provider, source, preferences, current) => {
@@ -58,55 +58,30 @@ describe("automatic synchronization", () => {
           return patch;
         },
         canWrite: current,
-        ownership: { read: async()=>owned, write: async(_provider,_target,ids)=>{owned=[...ids];} },
       },{provider});
       return result.results[0]!;
     });
-    h.configure({codex:false,dryRun:false,claudeTarget:"models"}); await h.advance();
+    h.configure({codex:false,dryRun:false}); await h.advance();
     vi.mocked(h.deps.readSource).mockResolvedValue({ok:true,models:[{id:"b",label:"B"}],sources:[]});
     h.callbacks.get("claude")!(); await h.advance();
     expect(readCurrentModels(config,"claude","models")?.map(m=>m.id)).toEqual(["b"]);
     vi.mocked(h.deps.readSource).mockResolvedValue({ok:true,models:[{id:"a",label:"A"}],sources:[]});
     h.callbacks.get("claude")!(); release(); await h.advance();
     expect(readCurrentModels(config,"claude","models")?.map(m=>m.id)).toEqual(["a"]);
-    expect(owned).toEqual(["a"]);
   });
 
-  it("restores source A after source B was patched but its final ownership write failed", async () => {
+  it("rebinds the watcher when config.toml selects another catalog, including across directories", async () => {
     const h = harness();
-    let config: CurrentModelsConfig = {};
-    let owned: string[] | undefined;
-    let failFinal = false;
-    vi.mocked(h.deps.readSource).mockResolvedValue({ok:true,models:[{id:"a",label:"A"}],sources:[]});
-    vi.mocked(h.deps.execute).mockImplementation(async (provider, source, preferences, current) => {
-      const result = await runSync({
-        preferences, readSource: async () => source, readConfig: async () => config,
-        patchConfig: async patch => (config = patch), canWrite: current,
-        ownership: {
-          read: async () => owned,
-          write: async (_provider, target, ids) => {
-            if (failFinal && readCurrentModels(config, provider, target)?.some(m=>m.id==="b")) {
-              failFinal = false;
-              throw new Error("post-patch failure");
-            }
-            owned = [...ids];
-          },
-        },
-      }, { provider });
-      return result.results[0]!;
-    });
-    h.configure({codex:false,dryRun:false,claudeTarget:"models"});
+    let catalog = "/old/catalog.json";
+    h.deps.paths = async () => ["/codex/config.toml", catalog];
+    h.configure({ claude: false });
     await h.advance();
-    expect(readCurrentModels(config,"claude","models")?.map(m=>m.id)).toEqual(["a"]);
-    failFinal = true;
-    vi.mocked(h.deps.readSource).mockResolvedValue({ok:true,models:[{id:"b",label:"B"}],sources:[]});
-    h.callbacks.get("claude")!(); await h.advance();
-    expect(h.auto.status("claude").phase).toBe("error");
-    expect(readCurrentModels(config,"claude","models")?.map(m=>m.id)).toEqual(["b"]);
-    vi.mocked(h.deps.readSource).mockResolvedValue({ok:true,models:[{id:"a",label:"A"}],sources:[]});
-    h.callbacks.get("claude")!(); await h.advance();
-    expect(readCurrentModels(config,"claude","models")?.map(m=>m.id)).toEqual(["a"]);
-    expect(owned).toEqual(["a"]);
+    expect(h.auto.status("codex").sources).toContain(catalog);
+    catalog = "/new/catalog.json";
+    h.callbacks.get("codex")!();
+    await h.advance();
+    expect(h.auto.status("codex").sources).toEqual(["/codex/config.toml", catalog]);
+    expect(h.deps.watch).toHaveBeenLastCalledWith(["/codex/config.toml", catalog], expect.any(Function));
   });
 
   it("starts without a UI call, selects providers and passes through dry-run mode", async () => {
@@ -123,6 +98,7 @@ describe("automatic synchronization", () => {
   it("coalesces bursts and skips unrelated source metadata changes", async () => {
     const h = harness();
     h.configure({ codex: false });
+    await h.advance();
     for (let i = 0; i < 20; i++) h.callbacks.get("claude")!();
     await h.advance();
     expect(h.deps.execute).toHaveBeenCalledTimes(1);
@@ -131,7 +107,7 @@ describe("automatic synchronization", () => {
     expect(h.deps.execute).toHaveBeenCalledTimes(1);
   });
 
-  it("resyncs after a model change, target change or transition from preview to apply", async () => {
+  it("resyncs after a model change, transition from preview to apply", async () => {
     const h = harness();
     h.configure({ codex: false });
     await h.advance();
@@ -140,9 +116,7 @@ describe("automatic synchronization", () => {
     await h.advance();
     h.configure({ dryRun: false });
     await h.advance();
-    h.configure({ claudeTarget: "models" });
-    await h.advance();
-    expect(h.deps.execute).toHaveBeenCalledTimes(4);
+    expect(h.deps.execute).toHaveBeenCalledTimes(3);
     expect(h.auto.status("claude")).toMatchObject({ phase: "synced", lastSyncedAt: expect.any(String) });
   });
 
