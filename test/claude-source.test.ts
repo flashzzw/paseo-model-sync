@@ -139,6 +139,23 @@ describe("parseClaudeModels", () => {
     for (const model of models.filter(({ id }) => id !== "provider/opus")) expect(model).not.toHaveProperty("isDefault");
   });
 
+  it("honors Magpie's replacement picker, including the tier alias that represents the routed default", () => {
+    const models = parseClaudeModels({
+      modelPicker: { replaceBuiltInOptions: true, options: [
+        { model: "sonnet", label: "Routed Sonnet" }, { model: "other" },
+      ] },
+      model: "group/main[1m]", effortLevel: "xhigh",
+      env: {
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "group/main[1m]",
+        ANTHROPIC_SMALL_FAST_MODEL: "background-only",
+        CLAUDE_CODE_MODEL_CAPABILITIES: "group/main=effort,xhigh_effort",
+      },
+    });
+    expect(models.map(m => m.id)).toEqual(["sonnet", "other"]);
+    expect(models[0]).toMatchObject({ isDefault: true, label: "Routed Sonnet" });
+    expect(models[0]?.thinkingOptions?.find(o => o.isDefault)?.id).toBe("xhigh");
+  });
+
   it("inserts a default absent from the picker before all six env keys", () => {
     const models = parseClaudeModels({
       modelPicker: { options: [{ model: " picker " }] }, model: " default ",
@@ -152,15 +169,47 @@ describe("parseClaudeModels", () => {
     expect(models.filter((model) => "isDefault" in model)).toEqual([{ id: "default", label: "default", isDefault: true }]);
   });
 
-  it("preserves picker labels and descriptions verbatim, including empty strings", () => {
+  it("names the routed model behind each tier selector so same-labelled tiers stay distinguishable", () => {
+    const routed = "anyrouter/claude-fable-5-2[1m]";
+    const models = parseClaudeModels({
+      model: routed,
+      effortLevel: "xhigh",
+      modelPicker: { replaceBuiltInOptions: true, options: [
+        { model: "opus", label: "Claude Fable 5.2 · Anyrouter", description: "Opus · via magpie" },
+        { model: "sonnet", label: "Claude Fable 5.2 · Anyrouter", description: "Sonnet · via magpie" },
+        { model: "plain", label: "Plain", description: "Kept as is" },
+      ] },
+      env: {
+        ANTHROPIC_DEFAULT_OPUS_MODEL: routed,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: routed,
+        CLAUDE_CODE_MODEL_CAPABILITIES: "anyrouter/claude-fable-5-2=effort,xhigh_effort,max_effort",
+      },
+    });
+    expect(models.map(({ id, description }) => ({ id, description }))).toEqual([
+      { id: "opus", description: "Opus · via magpie · → " + routed },
+      { id: "sonnet", description: "Sonnet · via magpie · → " + routed },
+      { id: "plain", description: "Kept as is" },
+    ]);
+    expect(models[0]?.isDefault).toBe(true);
+    expect(models[0]?.thinkingOptions?.find((option) => option.isDefault)?.id).toBe("xhigh");
+  });
+
+  it("leaves a tier description alone when no routing overrides it", () => {
+    expect(parseClaudeModels({ modelPicker: { options: [{ model: "opus", description: " Opus " }] } }))
+      .toStrictEqual([{ id: "opus", label: "opus", description: " Opus " }]);
+  });
+
+  it("preserves meaningful picker labels and descriptions, falling back for blank labels", () => {
     expect(parseClaudeModels({ modelPicker: { options: [
       { model: "labelled", label: " Label ", description: " Label  description  " },
       { model: "empty", label: "", description: "" },
+      { model: "blank", label: "  " },
       { model: "unlabelled" },
       { model: "unlabelled", label: "Ignored", description: "Ignored" },
     ] } })).toStrictEqual([
       { id: "labelled", label: " Label ", description: " Label  description  " },
-      { id: "empty", label: "", description: "" },
+      { id: "empty", label: "empty", description: "" },
+      { id: "blank", label: "blank" },
       { id: "unlabelled", label: "unlabelled" },
     ]);
   });

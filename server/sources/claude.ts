@@ -9,6 +9,7 @@ const ClaudeSettingsSchema = z.object({
   effortLevel: z.string().optional(),
   env: z.record(z.string(), z.unknown()).optional(),
   modelPicker: z.object({
+    replaceBuiltInOptions: z.boolean().optional(),
     options: z.array(z.object({
       model: z.string().min(1),
       label: z.string().optional(),
@@ -75,13 +76,26 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
   const capabilities = typeof env?.CLAUDE_CODE_MODEL_CAPABILITIES === "string"
     ? env.CLAUDE_CODE_MODEL_CAPABILITIES
     : undefined;
-  const candidates: { model: string; label?: string; description?: string }[] = [
-    ...(modelPicker?.options ?? []),
-    ...(model !== undefined ? [{ model }] : []),
-  ];
-  for (const key of MODEL_ENV_KEYS) {
-    const value = env?.[key];
-    if (typeof value === "string") candidates.push({ model: value });
+  const candidates = [...(modelPicker?.options ?? [])];
+  const tierModel = (id: string): string => {
+    if (!["opus", "sonnet", "haiku", "fable"].includes(id)) return id;
+    const value = env?.[`ANTHROPIC_DEFAULT_${id.toUpperCase()}_MODEL`];
+    return typeof value === "string" && value.trim() ? value.trim() : id;
+  };
+  let defaultId = defaultModel;
+  if (modelPicker?.replaceBuiltInOptions) {
+    // Magpie gives tiers their own selector IDs. A routed default can already be represented by a tier.
+    if (defaultModel && !candidates.some(c => c.model.trim() === defaultModel)) {
+      const tier = candidates.find(c => tierModel(c.model.trim()) === defaultModel);
+      if (tier) defaultId = tier.model.trim();
+      else candidates.push({ model: defaultModel });
+    }
+  } else {
+    if (defaultModel) candidates.push({ model: defaultModel });
+    for (const key of MODEL_ENV_KEYS) {
+      const value = env?.[key];
+      if (typeof value === "string") candidates.push({ model: value });
+    }
   }
 
   const seen = new Set<string>();
@@ -90,16 +104,44 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
     const id = candidate.model.trim();
     if (id === "" || seen.has(id)) continue;
     seen.add(id);
-    const thinkingOptions = claudeThinkingOptions(parseClaudeCapabilities(capabilities, id), effortLevel);
+    const routed = tierModel(id);
+    const description = describeClaudeModel(candidate, routed);
+    const fixedEffort = /:(low|medium|high|xhigh|max)$/.exec(routed);
+    const capabilityId = fixedEffort ? routed.slice(0, fixedEffort.index) : routed;
+    const thinkingOptions = claudeThinkingOptions(parseClaudeCapabilities(capabilities, capabilityId), fixedEffort?.[1] ?? effortLevel);
     models.push({
       id,
-      label: candidate.label ?? id,
-      ...(candidate.description !== undefined ? { description: candidate.description } : {}),
-      ...(id === defaultModel ? { isDefault: true } : {}),
+      label: candidate.label?.trim() ? candidate.label : id,
+      ...(description !== undefined ? { description } : {}),
+      ...(id === defaultId ? { isDefault: true } : {}),
       ...(thinkingOptions !== undefined ? { thinkingOptions } : {}),
     });
   }
   return models;
+}
+
+const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku", "fable"]);
+
+/**
+ * Picker entries named after a tier (`opus`, `sonnet`, ...) are selectors, not model IDs. Magpie
+ * routes them through `ANTHROPIC_DEFAULT_<TIER>_MODEL`, so several entries can share one label
+ * while pointing at the same back end. Keep the picker description and name the routed model so
+ * the Paseo picker and the preview can tell the entries apart.
+ */
+function describeClaudeModel(
+  candidate: { model: string; label?: string; description?: string },
+  routed: string,
+): string | undefined {
+  const routedNote =
+    CLAUDE_TIERS.has(candidate.model.trim()) && routed !== candidate.model.trim()
+      ? `→ ${routed}`
+      : undefined;
+  if (routedNote === undefined) return candidate.description;
+  const base = candidate.description?.trim();
+  if (base === undefined || base === "") {
+    return routedNote;
+  }
+  return `${candidate.description} · ${routedNote}`;
 }
 
 export async function readClaudeSource(configDir: string): Promise<ModelSourceResult> {
