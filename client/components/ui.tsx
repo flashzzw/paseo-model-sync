@@ -1,10 +1,17 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View } from "react-native";
+import { useState } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
 import type { DiffCounts } from "../../shared/model";
 import type { StatusTone } from "../format";
 import { messages } from "../messages";
+
+export const MONOSPACE_FONT = Platform.select({
+  ios: "Menlo",
+  android: "monospace",
+  default: "monospace",
+});
 
 export function toneColor(theme: PluginTheme, tone: StatusTone): string {
   switch (tone) {
@@ -21,13 +28,37 @@ export function toneColor(theme: PluginTheme, tone: StatusTone): string {
   }
 }
 
+export function StatusDot({
+  tone,
+  size = 7,
+  theme,
+}: {
+  tone: StatusTone;
+  size?: number;
+  theme: PluginTheme;
+}) {
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: toneColor(theme, tone),
+        opacity: tone === "muted" ? 0.5 : 1,
+      }}
+    />
+  );
+}
+
 export function StatusBadge({
   label,
   tone,
+  dot = false,
   theme,
 }: {
   label: string;
   tone: StatusTone;
+  dot?: boolean;
   theme: PluginTheme;
 }) {
   const color = toneColor(theme, tone);
@@ -37,6 +68,7 @@ export function StatusBadge({
       style={{
         flexDirection: "row",
         alignItems: "center",
+        gap: 5,
         paddingHorizontal: 8,
         paddingVertical: 3,
         borderRadius: 999,
@@ -45,12 +77,52 @@ export function StatusBadge({
         borderColor: muted ? theme.colors.border : color,
       }}
     >
+      {dot ? <StatusDot tone={tone} size={6} theme={theme} /> : null}
       <Text
         style={{
           color: muted ? theme.colors.foregroundMuted : color,
           fontSize: 12,
           fontWeight: "600",
           lineHeight: 16,
+        }}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+export function MiniTag({
+  label,
+  tone = "muted",
+  mono = false,
+  theme,
+}: {
+  label: string;
+  tone?: StatusTone;
+  mono?: boolean;
+  theme: PluginTheme;
+}) {
+  const color = toneColor(theme, tone);
+  const muted = tone === "muted";
+  return (
+    <View
+      style={{
+        paddingHorizontal: 6,
+        paddingVertical: 2,
+        borderRadius: 5,
+        backgroundColor: theme.colors.surface2,
+        borderWidth: 1,
+        borderColor: muted ? theme.colors.border : color,
+      }}
+    >
+      <Text
+        style={{
+          color: muted ? theme.colors.foregroundMuted : color,
+          fontSize: 11,
+          fontWeight: muted ? "500" : "600",
+          lineHeight: 14,
+          ...(mono && MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
         }}
       >
         {label}
@@ -100,8 +172,8 @@ export function ActionButton({
         alignItems: "center",
         justifyContent: "center",
         gap: 6,
-        minHeight: isGhost ? 32 : 36,
-        paddingHorizontal: isGhost ? 8 : compact ? 11 : 14,
+        minHeight: isGhost ? 30 : 34,
+        paddingHorizontal: isGhost ? 8 : compact ? 10 : 12,
         paddingVertical: isGhost ? 4 : 6,
         borderRadius: 8,
         borderWidth: isGhost ? 0 : 1,
@@ -224,19 +296,23 @@ export function AlertBox({
         flexDirection: "row",
         alignItems: "flex-start",
         gap: 8,
-        paddingVertical: 4,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
         borderRadius: 8,
+        backgroundColor: theme.colors.surface2,
+        borderWidth: 1,
+        borderColor: color,
       }}
     >
       <View style={{ paddingTop: 2 }}>
-        <Icon name="circle-alert" size={15} color={color} />
+        <Icon name="circle-alert" size={14} color={color} />
       </View>
       <Text
         selectable
         style={{
           flex: 1,
           color: theme.colors.foreground,
-          fontSize: 13,
+          fontSize: 12,
           lineHeight: 18,
         }}
       >
@@ -248,29 +324,37 @@ export function AlertBox({
 
 export function NoticeBox({
   message,
+  tone = "muted",
   theme,
 }: {
   message: string;
+  tone?: "muted" | "warning" | "accent" | "success";
   theme: PluginTheme;
 }) {
+  const iconColor = toneColor(theme, tone);
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "flex-start",
         gap: 8,
-        paddingVertical: 2,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface2,
+        borderWidth: 1,
+        borderColor: tone === "muted" ? theme.colors.border : iconColor,
       }}
     >
       <View style={{ paddingTop: 2 }}>
-        <Icon name="info" size={14} color={theme.colors.foregroundMuted} />
+        <Icon name={tone === "success" ? "check" : "info"} size={14} color={iconColor} />
       </View>
       <Text
         selectable
         style={{
           flex: 1,
-          color: theme.colors.foregroundMuted,
-          fontSize: 13,
+          color: tone === "muted" ? theme.colors.foregroundMuted : theme.colors.foreground,
+          fontSize: 12,
           lineHeight: 18,
         }}
       >
@@ -280,67 +364,181 @@ export function NoticeBox({
   );
 }
 
-export function SourcePathsList({
-  label,
-  paths,
-  emptyLabel,
+export function EmptyPanel({
+  icon,
+  title,
+  hint,
+  action,
   theme,
 }: {
-  label: string;
-  paths: readonly string[];
-  emptyLabel: string;
+  icon: string;
+  title: string;
+  hint: string;
+  action?: {
+    label: string;
+    icon?: string;
+    disabled?: boolean;
+    busy?: boolean;
+    onPress: () => void;
+  };
   theme: PluginTheme;
 }) {
   return (
     <View
       style={{
-        gap: 4,
-        paddingHorizontal: 10,
-        paddingVertical: 8,
+        alignItems: "center",
+        justifyContent: "center",
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingVertical: 24,
         borderRadius: 8,
-        backgroundColor: theme.colors.surface2,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surface0,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Icon name="file-text" size={12} color={theme.colors.foregroundMuted} />
+      <Icon name={icon} size={20} color={theme.colors.foregroundMuted} />
+      <Text
+        style={{
+          color: theme.colors.foreground,
+          fontSize: 13,
+          fontWeight: "600",
+          lineHeight: 18,
+          textAlign: "center",
+        }}
+      >
+        {title}
+      </Text>
+      <Text
+        style={{
+          color: theme.colors.foregroundMuted,
+          fontSize: 12,
+          lineHeight: 18,
+          textAlign: "center",
+          maxWidth: 380,
+        }}
+      >
+        {hint}
+      </Text>
+      {action ? (
+        <View style={{ paddingTop: 4 }}>
+          <ActionButton
+            icon={action.icon}
+            label={action.label}
+            variant="secondary"
+            disabled={action.disabled}
+            busy={action.busy}
+            onPress={action.onPress}
+            theme={theme}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function SourcePathsDisclosure({
+  label,
+  paths,
+  emptyLabel,
+  accessibilityLabel,
+  theme,
+}: {
+  label: string;
+  paths: readonly string[];
+  emptyLabel: string;
+  accessibilityLabel: string;
+  theme: PluginTheme;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const canExpand = paths.length > 0;
+  const previewPath = paths.length === 1 ? paths[0] : paths.length > 1 ? `${paths[0]} (+${paths.length - 1})` : emptyLabel;
+
+  return (
+    <View
+      style={{
+        borderRadius: 8,
+        backgroundColor: theme.colors.surface2,
+        borderWidth: 1,
+        borderColor: theme.colors.border,
+        overflow: "hidden",
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ expanded: canExpand ? expanded : undefined }}
+        disabled={!canExpand}
+        onPress={() => setExpanded((value) => !value)}
+        style={({ pressed }) => ({
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingHorizontal: 10,
+          paddingVertical: 8,
+          opacity: pressed ? 0.72 : 1,
+        })}
+      >
+        <Icon name="file-text" size={13} color={theme.colors.foregroundMuted} />
         <Text
           style={{
             color: theme.colors.foregroundMuted,
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: "600",
             lineHeight: 16,
           }}
         >
           {label}
         </Text>
-      </View>
-      <View style={{ gap: 2 }}>
-        {paths.length > 0 ? (
-          paths.map((path) => (
+        <Text
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          style={{
+            flex: 1,
+            color: theme.colors.foregroundMuted,
+            fontSize: 12,
+            lineHeight: 16,
+            ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
+          }}
+        >
+          {previewPath}
+        </Text>
+        {canExpand ? (
+          <Icon
+            name={expanded ? "chevron-down" : "chevron-right"}
+            size={14}
+            color={theme.colors.foregroundMuted}
+          />
+        ) : null}
+      </Pressable>
+
+      {expanded && paths.length > 0 ? (
+        <View
+          style={{
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.border,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            gap: 4,
+            backgroundColor: theme.colors.surface0,
+          }}
+        >
+          {paths.map((path) => (
             <Text
               key={path}
               selectable
               style={{
-                color: theme.colors.foregroundMuted,
+                color: theme.colors.foreground,
                 fontSize: 12,
                 lineHeight: 18,
+                ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
               }}
             >
               {path}
             </Text>
-          ))
-        ) : (
-          <Text
-            style={{
-              color: theme.colors.foregroundMuted,
-              fontSize: 12,
-              lineHeight: 18,
-            }}
-          >
-            {emptyLabel}
-          </Text>
-        )}
-      </View>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

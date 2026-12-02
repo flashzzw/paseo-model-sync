@@ -9,8 +9,8 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import { SYNC_PROVIDERS } from "../shared/settings";
-import { ProviderCard } from "./components/provider-card";
-import { OperationResultsSection } from "./components/result-section";
+import { summarizeCatalogCounts } from "./catalog";
+import { ProviderInspector } from "./components/provider-inspector";
 import { ActionButton, AlertBox, StatusBadge } from "./components/ui";
 import { errorMessage, type StatusTone } from "./format";
 import { useModelSyncController } from "./use-model-sync";
@@ -23,21 +23,33 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
   const controller = useModelSyncController(host.id);
   const {
     t,
+    locale,
     settings,
     status,
+    currentConfig,
+    catalogs,
     operation,
     values,
     selected,
+    selectedProvider,
+    setSelectedProvider,
+    activeTab,
+    setActiveTab,
+    resultsByProvider,
+    lastBatch,
+    dismissBatch,
+    inspectProviderDiff,
     busy,
+    isRefreshing,
     settingsAction,
     saveError,
     actionsDisabled,
     save,
     reloadSettings,
     resetSettings,
+    refreshAll,
     run,
     isPendingOperation,
-    dismissResult,
   } = controller;
 
   const mutedTextStyle = {
@@ -83,8 +95,18 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             };
 
   const runtimeByProvider = new Map(
-    status.data?.providers.map((item) => [item.provider, item]) ?? [],
+    status.data?.providers.map((item) => [item.provider, item.runtime]) ?? [],
   );
+
+  const catalogCounts = summarizeCatalogCounts(catalogs);
+  const statusSummaryHint =
+    !currentConfig.isPending && !currentConfig.isError && values
+      ? `${overviewState.hint} · ${t("overview.summaryMeta", {
+          enabled: selected.length,
+          total: SYNC_PROVIDERS.length,
+          models: catalogCounts.effectiveCount,
+        })}`
+      : overviewState.hint;
 
   const previewAllPending = isPendingOperation("preview");
   const syncAllPending = isPendingOperation("sync");
@@ -185,25 +207,24 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                 variant="ghost"
                 icon="refresh-cw"
                 label={
-                  status.isFetching
+                  isRefreshing
                     ? t("overview.refreshing")
-                    : status.isError
+                    : status.isError || currentConfig.isError
                       ? t("overview.retry")
                       : t("overview.refresh")
                 }
-                disabled={status.isFetching}
-                busy={status.isFetching}
-                onPress={() => void status.refetch()}
+                disabled={isRefreshing}
+                busy={isRefreshing}
+                onPress={refreshAll}
                 theme={theme}
               />
             }
           >
             <SettingsCard>
-              <SettingsRow label={t("overview.stateRowLabel")} hint={overviewState.hint}>
+              <SettingsRow label={t("overview.stateRowLabel")} hint={statusSummaryHint}>
                 <StatusBadge
-                  label={
-                    status.isPending ? t("overview.statusLoading") : overviewState.label
-                  }
+                  dot
+                  label={status.isPending ? t("overview.statusLoading") : overviewState.label}
                   tone={status.isPending ? "muted" : overviewState.tone}
                   theme={theme}
                 />
@@ -224,18 +245,6 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                 </View>
               ) : null}
 
-              <SettingsSwitch
-                label={t("overview.autoSyncLabel")}
-                hint={
-                  settings.values.dryRun
-                    ? t("overview.autoSyncHintPreview")
-                    : t("overview.autoSyncHintApply")
-                }
-                value={settings.values.autoSync}
-                disabled={busy}
-                onValueChange={(autoSync) => void save({ autoSync })}
-              />
-
               <SettingsSelect<"preview" | "apply">
                 label={t("overview.modeLabel")}
                 hint={
@@ -248,6 +257,18 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                 ]}
                 disabled={busy}
                 onValueChange={(mode) => void save({ dryRun: mode === "preview" })}
+              />
+
+              <SettingsSwitch
+                label={t("overview.autoSyncLabel")}
+                hint={
+                  settings.values.dryRun
+                    ? t("overview.autoSyncHintPreview")
+                    : t("overview.autoSyncHintApply")
+                }
+                value={settings.values.autoSync}
+                disabled={busy}
+                onValueChange={(autoSync) => void save({ autoSync })}
               />
 
               <SettingsRow
@@ -288,44 +309,35 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             </SettingsCard>
           </SettingsSection>
 
-          {operation.data ? (
-            <OperationResultsSection
-              key={operation.submittedAt}
-              operation={operation.data}
-              compact={layout.compact}
-              onDismiss={dismissResult}
-              theme={theme}
-            />
-          ) : null}
-
           <SettingsSection
             title={t("providersSection.title")}
             info={<Text style={mutedTextStyle}>{t("providersSection.info")}</Text>}
           >
-            <View style={{ gap: layout.compact ? 12 : 14 }}>
-              {SYNC_PROVIDERS.map((provider) => {
-                const statusEntry = runtimeByProvider.get(provider);
-                const enabled = settings.values[provider];
-                return (
-                  <ProviderCard
-                    key={provider}
-                    provider={provider}
-                    enabled={enabled}
-                    dryRun={settings.values.dryRun}
-                    runtime={statusEntry?.runtime}
-                    busy={busy}
-                    actionsDisabled={actionsDisabled}
-                    previewPending={isPendingOperation("preview", provider)}
-                    syncPending={isPendingOperation("sync", provider)}
-                    compact={layout.compact}
-                    theme={theme}
-                    onToggle={(nextEnabled) => void save({ [provider]: nextEnabled })}
-                    onPreview={() => run("preview", provider)}
-                    onSync={() => run("sync", provider)}
-                  />
-                );
-              })}
-            </View>
+            <ProviderInspector
+              values={settings.values}
+              selectedProvider={selectedProvider}
+              activeTab={activeTab}
+              catalogs={catalogs}
+              catalogLoading={currentConfig.isPending}
+              catalogError={currentConfig.isError ? errorMessage(currentConfig.error) : undefined}
+              runtimeByProvider={runtimeByProvider}
+              resultsByProvider={resultsByProvider}
+              lastBatch={lastBatch}
+              busy={busy}
+              actionsDisabled={actionsDisabled}
+              isPendingOperation={isPendingOperation}
+              compact={layout.compact}
+              locale={locale}
+              theme={theme}
+              onSelectProvider={setSelectedProvider}
+              onSelectTab={setActiveTab}
+              onToggleProvider={(provider, nextEnabled) => void save({ [provider]: nextEnabled })}
+              onPreviewProvider={(provider) => run("preview", provider)}
+              onSyncProvider={(provider) => run("sync", provider)}
+              onRetryCatalog={refreshAll}
+              onInspectBatchProvider={inspectProviderDiff}
+              onDismissBatch={dismissBatch}
+            />
           </SettingsSection>
         </>
       )}

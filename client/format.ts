@@ -1,5 +1,11 @@
 import { diffCounts, MODEL_DIFF_FIELDS, type ModelDiffField } from "../shared/model";
-import type { PreviewOutput, RuntimePhase, SyncOutput } from "../shared/rpc";
+import type {
+  PreviewOutput,
+  PreviewProviderResult,
+  RuntimePhase,
+  SyncOutput,
+  SyncProviderResult,
+} from "../shared/rpc";
 
 export { diffCounts };
 
@@ -8,6 +14,51 @@ export type StatusTone = "success" | "warning" | "danger" | "accent" | "muted";
 export type OperationResult =
   | { kind: "preview"; data: PreviewOutput }
   | { kind: "sync"; data: SyncOutput };
+
+export interface ProviderOperationEntry {
+  kind: "preview" | "sync";
+  dryRun: boolean;
+  result: PreviewProviderResult | SyncProviderResult;
+  updatedAt: number;
+}
+
+export type ResultOutcomeKey =
+  | "outcomePreview"
+  | "outcomeWritten"
+  | "outcomeUpToDate"
+  | "outcomeSkipped"
+  | "outcomeError";
+
+export function describeProviderOutcome(entry: ProviderOperationEntry): {
+  key: ResultOutcomeKey;
+  tone: StatusTone;
+  isPreview: boolean;
+  hasChanges: boolean;
+} {
+  const isPreview = entry.kind === "preview" || entry.dryRun;
+  if (entry.result.status === "error") {
+    return { key: "outcomeError", tone: "danger", isPreview, hasChanges: false };
+  }
+  if (entry.result.status === "skipped") {
+    return { key: "outcomeSkipped", tone: "muted", isPreview, hasChanges: false };
+  }
+  const hasChanges =
+    entry.result.added.length > 0 ||
+    entry.result.changed.length > 0 ||
+    entry.result.removed.length > 0 ||
+    Boolean(entry.result.reordered) ||
+    Boolean(entry.result.clearsAdditionalModels);
+
+  if (isPreview) {
+    return hasChanges
+      ? { key: "outcomePreview", tone: "accent", isPreview: true, hasChanges: true }
+      : { key: "outcomeUpToDate", tone: "success", isPreview: true, hasChanges: false };
+  }
+  const written = "written" in entry.result && entry.result.written;
+  return written
+    ? { key: "outcomeWritten", tone: "success", isPreview: false, hasChanges: true }
+    : { key: "outcomeUpToDate", tone: "muted", isPreview: false, hasChanges: false };
+}
 
 export type ResultChangeNotice =
   | "cleanupPreview"
