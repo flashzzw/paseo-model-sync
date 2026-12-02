@@ -45,9 +45,11 @@ Normal mode reads `modelPicker.options`, then top-level `model`, then the suppor
 Picker descriptions and non-blank labels are preserved. Missing or blank labels use the model ID.
 The top-level model supplies the default flag, and capability rules can add thinking levels.
 
-When `modelPicker.replaceBuiltInOptions` is `true`, picker entries act as tier selectors. The six
-background environment model fields are not appended in that mode, and a routed default model can
-map to a matching tier through `ANTHROPIC_DEFAULT_<TIER>_MODEL`.
+When `modelPicker.replaceBuiltInOptions` is `true`, the catalog uses the picker options and the
+configured default. A routed default keeps its configured ID, including any `[1m]` suffix. If that
+ID is absent from the picker, the first matching tier supplies its position, label, and description.
+Entries with identical routed IDs share one row, keeping the configured default or the first entry
+in picker order. Context and effort suffixes distinguish routes.
 
 Picker entries named `opus`, `sonnet`, `haiku`, or `fable` are tier selectors that Magpie routes
 through `ANTHROPIC_DEFAULT_<TIER>_MODEL`. The plugin keeps their picker label and appends

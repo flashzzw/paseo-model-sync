@@ -27,6 +27,8 @@ const MODEL_ENV_KEYS = [
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ] as const;
 
+const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku", "fable"]);
+
 /** Claude Code applies matching entries in order, including unscoped global entries. */
 export function parseClaudeCapabilities(value: string | undefined, modelId: string): Map<string, boolean> {
   const capabilities = new Map<string, boolean>();
@@ -73,22 +75,22 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
 
   const { model, effortLevel, env, modelPicker } = parsed.data;
   const defaultModel = model?.trim();
+  const replaceBuiltInOptions = modelPicker?.replaceBuiltInOptions === true;
   const capabilities = typeof env?.CLAUDE_CODE_MODEL_CAPABILITIES === "string"
     ? env.CLAUDE_CODE_MODEL_CAPABILITIES
     : undefined;
   const candidates = [...(modelPicker?.options ?? [])];
   const tierModel = (id: string): string => {
-    if (!["opus", "sonnet", "haiku", "fable"].includes(id)) return id;
+    if (!CLAUDE_TIERS.has(id)) return id;
     const value = env?.[`ANTHROPIC_DEFAULT_${id.toUpperCase()}_MODEL`];
     return typeof value === "string" && value.trim() ? value.trim() : id;
   };
-  let defaultId = defaultModel;
-  if (modelPicker?.replaceBuiltInOptions) {
-    // Magpie gives tiers their own selector IDs. A routed default can already be represented by a tier.
+  let defaultTier: (typeof candidates)[number] | undefined;
+  if (replaceBuiltInOptions) {
+    // Keep the explicit default ID and reuse the matching tier's picker metadata and position.
     if (defaultModel && !candidates.some(c => c.model.trim() === defaultModel)) {
-      const tier = candidates.find(c => tierModel(c.model.trim()) === defaultModel);
-      if (tier) defaultId = tier.model.trim();
-      else candidates.push({ model: defaultModel });
+      defaultTier = candidates.find(c => tierModel(c.model.trim()) === defaultModel);
+      if (!defaultTier) candidates.push({ model: defaultModel });
     }
   } else {
     if (defaultModel) candidates.push({ model: defaultModel });
@@ -99,49 +101,37 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
   }
 
   const seen = new Set<string>();
-  const models: PaseoModel[] = [];
+  const models = new Map<string, PaseoModel>();
   for (const candidate of candidates) {
-    const id = candidate.model.trim();
-    if (id === "" || seen.has(id)) continue;
-    seen.add(id);
+    const selector = candidate.model.trim();
+    if (selector === "" || seen.has(selector)) continue;
+    seen.add(selector);
+    const id = defaultModel && candidate === defaultTier ? defaultModel : selector;
     const routed = tierModel(id);
-    const description = describeClaudeModel(candidate, routed);
+    const key = replaceBuiltInOptions ? routed : id;
+    const isDefault = id === defaultModel;
+    if (models.has(key) && !isDefault) continue;
+    const description = describeClaudeModel(id, routed, candidate.description);
     const fixedEffort = /:(low|medium|high|xhigh|max)$/.exec(routed);
     const capabilityId = fixedEffort ? routed.slice(0, fixedEffort.index) : routed;
     const thinkingOptions = claudeThinkingOptions(parseClaudeCapabilities(capabilities, capabilityId), fixedEffort?.[1] ?? effortLevel);
-    models.push({
+    // A later default takes the place of the first option for the same route.
+    models.set(key, {
       id,
       label: candidate.label?.trim() ? candidate.label : id,
       ...(description !== undefined ? { description } : {}),
-      ...(id === defaultId ? { isDefault: true } : {}),
+      ...(isDefault ? { isDefault: true } : {}),
       ...(thinkingOptions !== undefined ? { thinkingOptions } : {}),
     });
   }
-  return models;
+  return [...models.values()];
 }
 
-const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku", "fable"]);
-
-/**
- * Picker entries named after a tier (`opus`, `sonnet`, ...) are selectors, not model IDs. Magpie
- * routes them through `ANTHROPIC_DEFAULT_<TIER>_MODEL`, so several entries can share one label
- * while pointing at the same back end. Keep the picker description and name the routed model so
- * the Paseo picker and the preview can tell the entries apart.
- */
-function describeClaudeModel(
-  candidate: { model: string; label?: string; description?: string },
-  routed: string,
-): string | undefined {
-  const routedNote =
-    CLAUDE_TIERS.has(candidate.model.trim()) && routed !== candidate.model.trim()
-      ? `→ ${routed}`
-      : undefined;
-  if (routedNote === undefined) return candidate.description;
-  const base = candidate.description?.trim();
-  if (base === undefined || base === "") {
-    return routedNote;
-  }
-  return `${candidate.description} · ${routedNote}`;
+/** Include the route so tiers with the same label can be distinguished. */
+function describeClaudeModel(id: string, routed: string, description?: string): string | undefined {
+  if (id === routed) return description;
+  const routedNote = `→ ${routed}`;
+  return description?.trim() ? `${description} · ${routedNote}` : routedNote;
 }
 
 export async function readClaudeSource(configDir: string): Promise<ModelSourceResult> {

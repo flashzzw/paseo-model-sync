@@ -139,10 +139,11 @@ describe("parseClaudeModels", () => {
     for (const model of models.filter(({ id }) => id !== "provider/opus")) expect(model).not.toHaveProperty("isDefault");
   });
 
-  it("honors Magpie's replacement picker, including the tier alias that represents the routed default", () => {
+  it("keeps the explicit default ID in the matching tier's position in a replacement picker", () => {
     const models = parseClaudeModels({
       modelPicker: { replaceBuiltInOptions: true, options: [
         { model: "sonnet", label: "Routed Sonnet" }, { model: "other" },
+        { model: " sonnet ", label: "Duplicate Sonnet" },
       ] },
       model: "group/main[1m]", effortLevel: "xhigh",
       env: {
@@ -151,9 +152,24 @@ describe("parseClaudeModels", () => {
         CLAUDE_CODE_MODEL_CAPABILITIES: "group/main=effort,xhigh_effort",
       },
     });
-    expect(models.map(m => m.id)).toEqual(["sonnet", "other"]);
+    expect(models.map(m => m.id)).toEqual(["group/main[1m]", "other"]);
     expect(models[0]).toMatchObject({ isDefault: true, label: "Routed Sonnet" });
     expect(models[0]?.thinkingOptions?.find(o => o.isDefault)?.id).toBe("xhigh");
+  });
+
+  it.each(["fable", "gateway/claude-fable-5-2[1m]"])("prefers the exact picker match for default %s on a shared route", (model) => {
+    const routed = "gateway/claude-fable-5-2[1m]";
+    const models = parseClaudeModels({
+      model,
+      modelPicker: { replaceBuiltInOptions: true, options: [
+        { model: "opus" }, { model: "other" },
+        { model: "fable", label: "Fable tier" }, { model: routed, label: "Explicit model" },
+      ] },
+      env: { ANTHROPIC_DEFAULT_OPUS_MODEL: routed, ANTHROPIC_DEFAULT_FABLE_MODEL: routed },
+    });
+    expect(models.map(({ id }) => id)).toEqual([model, "other"]);
+    expect(models[0]).toMatchObject({ isDefault: true, label: model === "fable" ? "Fable tier" : "Explicit model" });
+    expect(models[1]).not.toHaveProperty("isDefault");
   });
 
   it("inserts a default absent from the picker before all six env keys", () => {
@@ -169,29 +185,50 @@ describe("parseClaudeModels", () => {
     expect(models.filter((model) => "isDefault" in model)).toEqual([{ id: "default", label: "default", isDefault: true }]);
   });
 
-  it("names the routed model behind each tier selector so same-labelled tiers stay distinguishable", () => {
+  it("merges picker tiers with the same route, preserving the explicit default and the first DeepSeek entry", () => {
     const routed = "anyrouter/claude-fable-5-2[1m]";
+    const deepseek = "gateway/deepseek[1m]";
     const models = parseClaudeModels({
       model: routed,
       effortLevel: "xhigh",
       modelPicker: { replaceBuiltInOptions: true, options: [
         { model: "opus", label: "Claude Fable 5.2 · Anyrouter", description: "Opus · via magpie" },
-        { model: "sonnet", label: "Claude Fable 5.2 · Anyrouter", description: "Sonnet · via magpie" },
+        { model: "sonnet", label: "DeepSeek", description: "Sonnet · via magpie" },
+        { model: "haiku", label: "DeepSeek", description: "Haiku · via magpie" },
+        { model: "fable", label: "Claude Fable 5.2 · Anyrouter", description: "Fable · via magpie" },
         { model: "plain", label: "Plain", description: "Kept as is" },
       ] },
       env: {
         ANTHROPIC_DEFAULT_OPUS_MODEL: routed,
-        ANTHROPIC_DEFAULT_SONNET_MODEL: routed,
+        ANTHROPIC_DEFAULT_SONNET_MODEL: deepseek,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: deepseek,
+        ANTHROPIC_DEFAULT_FABLE_MODEL: routed,
         CLAUDE_CODE_MODEL_CAPABILITIES: "anyrouter/claude-fable-5-2=effort,xhigh_effort,max_effort",
       },
     });
     expect(models.map(({ id, description }) => ({ id, description }))).toEqual([
-      { id: "opus", description: "Opus · via magpie · → " + routed },
-      { id: "sonnet", description: "Sonnet · via magpie · → " + routed },
+      { id: routed, description: "Opus · via magpie" },
+      { id: "sonnet", description: "Sonnet · via magpie · → " + deepseek },
       { id: "plain", description: "Kept as is" },
     ]);
-    expect(models[0]?.isDefault).toBe(true);
+    expect(models.filter(({ isDefault }) => isDefault).map(({ id }) => id)).toEqual([routed]);
     expect(models[0]?.thinkingOptions?.find((option) => option.isDefault)?.id).toBe("xhigh");
+  });
+
+  it("keeps picker routes with different context windows or fixed effort levels", () => {
+    const models = parseClaudeModels({
+      modelPicker: { replaceBuiltInOptions: true, options: [
+        { model: "sonnet", label: "DeepSeek" }, { model: "haiku", label: "DeepSeek" },
+        { model: "gateway/deepseek[1m]:max", label: "DeepSeek" },
+      ] },
+      env: {
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "gateway/deepseek[1m]",
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: "gateway/deepseek",
+        CLAUDE_CODE_MODEL_CAPABILITIES: "gateway/deepseek=effort,max_effort",
+      },
+    });
+    expect(models.map(({ id }) => id)).toEqual(["sonnet", "haiku", "gateway/deepseek[1m]:max"]);
+    expect(models[2]?.thinkingOptions?.find((option) => option.isDefault)?.id).toBe("max");
   });
 
   it("leaves a tier description alone when no routing overrides it", () => {

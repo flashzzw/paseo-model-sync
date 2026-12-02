@@ -72,10 +72,13 @@ An empty local source list is handled explicitly:
   `model` sets `isDefault`.
 - Preserves picker descriptions and non-blank labels. An entry with a missing or blank picker
   label uses its ID as the label, and non-picker entries have no description.
-- When `modelPicker.replaceBuiltInOptions` is `true`, treats picker entries as tier selectors such
-  as `opus`, `sonnet`, `haiku`, and `fable`. A routed top-level `model` can map to a matching tier
-  through the corresponding `ANTHROPIC_DEFAULT_<TIER>_MODEL` value. In this mode the other
-  environment model fields are not appended as background models.
+- When `modelPicker.replaceBuiltInOptions` is `true`, uses the picker options and the configured
+  default. If the top-level `model` is absent from the picker but matches an
+  `ANTHROPIC_DEFAULT_<TIER>_MODEL` route, the first matching tier supplies its picker position,
+  label, and description. The configured model ID is preserved, including any `[1m]` suffix.
+  Entries with an identical routed model ID share one row at the first matching position. The
+  configured default takes precedence, followed by picker order. Context and effort suffixes
+  are part of the route.
 - When a tier selector's `ANTHROPIC_DEFAULT_<TIER>_MODEL` routes it to another model, the entry's
   description gains `→ <routed model>`. Tiers that share one picker label stay distinguishable.
 - Applies `CLAUDE_CODE_MODEL_CAPABILITIES` in order, including exact selectors, trailing `*`
