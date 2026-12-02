@@ -198,7 +198,7 @@ describe("parseAntigravityModels", () => {
 describe("antigravitySettingsPath", () => {
   it("uses the canonical Magpie settings file", () => {
     expect(antigravitySettingsPath("/home/example")).toBe(
-      "/home/example/.gemini/antigravity-cli/magpie-settings.json",
+      join("/home/example", ".gemini", "antigravity-cli", "magpie-settings.json"),
     );
   });
 });

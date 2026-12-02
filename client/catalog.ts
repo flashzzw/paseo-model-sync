@@ -157,12 +157,13 @@ export function parseProviderCatalog(
 export function parseAllProviderCatalogs(
   config: DaemonConfig | DaemonConfigLike | undefined,
   snapshot: ProviderSnapshot | undefined,
+  providers: readonly SyncProvider[] = SYNC_PROVIDERS,
 ): Record<SyncProvider, ProviderCatalogState> {
-  return {
-    claude: parseProviderCatalog(config, snapshot, "claude"),
-    codex: parseProviderCatalog(config, snapshot, "codex"),
-    antigravity: parseProviderCatalog(config, snapshot, "antigravity"),
-  };
+  const catalogs: Record<SyncProvider, ProviderCatalogState> = {};
+  for (const provider of providers) {
+    catalogs[provider] = parseProviderCatalog(config, snapshot, provider);
+  }
+  return catalogs;
 }
 
 export function filterModels(models: readonly PaseoModel[], query: string): PaseoModel[] {
@@ -186,13 +187,15 @@ export function filterModels(models: readonly PaseoModel[], query: string): Pase
 }
 
 export function summarizeCatalogCounts(
-  catalogs: Record<SyncProvider, ProviderCatalogState>,
+  catalogs: Readonly<Record<string, ProviderCatalogState>>,
+  providers: readonly string[] = Object.keys(catalogs),
 ): { configuredCount: number; effectiveCount: number; overlayCount: number } {
   let configuredCount = 0;
   let effectiveCount = 0;
   let overlayCount = 0;
-  for (const provider of SYNC_PROVIDERS) {
+  for (const provider of providers) {
     const item = catalogs[provider];
+    if (!item) continue;
     if (item.configured.state === "configured") {
       configuredCount += item.configured.models.length;
     }

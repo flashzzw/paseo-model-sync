@@ -311,6 +311,16 @@ describe("parseClaudeModels", () => {
 });
 
 describe("readClaudeSource", () => {
+  it("reads JSON with a UTF-8 BOM", async () => {
+    vi.mocked(readFile).mockResolvedValueOnce('\uFEFF{"model":"example"}');
+    const path = join(fixtures, "claude", "settings.json");
+    expect(await readClaudeSource(join(fixtures, "claude"))).toEqual({
+      ok: true,
+      models: [{ id: "example", label: "example", isDefault: true }],
+      sources: [path],
+    });
+  });
+
   it("reads exactly settings.json in the supplied config directory and returns its source path", async () => {
     const dir = join(fixtures, "claude");
     const result = await readClaudeSource(dir);

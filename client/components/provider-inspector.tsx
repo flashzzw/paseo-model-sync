@@ -1,9 +1,19 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useTranslation } from "@getpaseo/plugin/client";
-import { SettingsCard, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import {
+  SettingsAction,
+  SettingsCard,
+  SettingsInput,
+  SettingsSwitch,
+} from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { ProviderRuntimeStatus } from "../../shared/rpc";
-import { SYNC_PROVIDERS, type ModelSyncPreferences, type SyncProvider } from "../../shared/settings";
+import type { SyncProviderStatus } from "../../shared/rpc";
+import {
+  type ModelSyncPreferences,
+  providerPreferences,
+  type SyncProvider,
+} from "../../shared/settings";
 import type { ProviderCatalogState } from "../catalog";
 import {
   describeProviderOutcome,
@@ -13,11 +23,17 @@ import {
   type StatusTone,
 } from "../format";
 import { messages } from "../messages";
+import {
+  sourceFormatForKind,
+  validateSourcePathOverride,
+} from "../provider";
 import type { BatchOperationSummary, InspectorTab } from "../use-model-sync";
 import { CurrentCatalogView, DiffResultView } from "./model-list";
 import {
   ActionButton,
   AlertBox,
+  EmptyPanel,
+  MiniTag,
   SourcePathsDisclosure,
   StatusDot,
   toneColor,
@@ -25,12 +41,12 @@ import {
 
 export interface ProviderInspectorProps {
   values: ModelSyncPreferences;
-  selectedProvider: SyncProvider;
+  providers: readonly SyncProviderStatus[];
+  selectedProvider?: SyncProvider;
   activeTab: InspectorTab;
-  catalogs: Record<SyncProvider, ProviderCatalogState>;
+  catalogs: Readonly<Record<SyncProvider, ProviderCatalogState>>;
   catalogLoading: boolean;
   catalogError?: string;
-  runtimeByProvider: ReadonlyMap<SyncProvider, ProviderRuntimeStatus | undefined>;
   resultsByProvider: Partial<Record<SyncProvider, ProviderOperationEntry>>;
   lastBatch: BatchOperationSummary | null;
   busy: boolean;
@@ -42,6 +58,7 @@ export interface ProviderInspectorProps {
   onSelectProvider: (provider: SyncProvider) => void;
   onSelectTab: (tab: InspectorTab) => void;
   onToggleProvider: (provider: SyncProvider, enabled: boolean) => void;
+  onSaveSourcePath: (provider: SyncProvider, sourcePath: string) => void;
   onPreviewProvider: (provider: SyncProvider) => void;
   onSyncProvider: (provider: SyncProvider) => void;
   onRetryCatalog: () => void;
@@ -51,12 +68,14 @@ export interface ProviderInspectorProps {
 
 function BatchSummaryBanner({
   batch,
+  providers,
   resultsByProvider,
   onInspectProvider,
   onDismiss,
   theme,
 }: {
   batch: BatchOperationSummary;
+  providers: readonly SyncProviderStatus[];
   resultsByProvider: Partial<Record<SyncProvider, ProviderOperationEntry>>;
   onInspectProvider: (provider: SyncProvider) => void;
   onDismiss: () => void;
@@ -104,6 +123,10 @@ function BatchSummaryBanner({
         {batch.providers.map((provider) => {
           const entry = resultsByProvider[provider];
           if (!entry) return null;
+          const providerStatus = providers.find((item) => item.provider === provider);
+          const providerLabel =
+            providerStatus?.label?.trim() ||
+            (providerStatus ? t(`providers.${providerStatus.kind}`) : provider);
           const outcome = describeProviderOutcome(entry);
           const color = toneColor(theme, outcome.tone);
           return (
@@ -133,8 +156,11 @@ function BatchSummaryBanner({
                   lineHeight: 16,
                 }}
               >
-                {t(`providers.${provider}`)}
+                {providerLabel}
               </Text>
+              {providerLabel !== provider ? (
+                <MiniTag label={provider} mono theme={theme} />
+              ) : null}
               <Text
                 style={{
                   color: outcome.tone === "muted" ? theme.colors.foregroundMuted : color,
@@ -154,20 +180,18 @@ function BatchSummaryBanner({
 }
 
 function ProviderSwitcherBar({
-  values,
+  providers,
   selectedProvider,
   catalogs,
   catalogLoading,
-  runtimeByProvider,
   compact,
   onSelect,
   theme,
 }: {
-  values: ModelSyncPreferences;
+  providers: readonly SyncProviderStatus[];
   selectedProvider: SyncProvider;
-  catalogs: Record<SyncProvider, ProviderCatalogState>;
+  catalogs: Readonly<Record<SyncProvider, ProviderCatalogState>>;
   catalogLoading: boolean;
-  runtimeByProvider: ReadonlyMap<SyncProvider, ProviderRuntimeStatus | undefined>;
   compact: boolean;
   onSelect: (provider: SyncProvider) => void;
   theme: PluginTheme;
@@ -178,6 +202,7 @@ function ProviderSwitcherBar({
     <View
       style={{
         flexDirection: "row",
+        flexWrap: "wrap",
         gap: 4,
         padding: 4,
         borderRadius: 10,
@@ -186,14 +211,22 @@ function ProviderSwitcherBar({
         backgroundColor: theme.colors.surface2,
       }}
     >
-      {SYNC_PROVIDERS.map((provider) => {
+      {providers.map((providerStatus) => {
+        const provider = providerStatus.provider;
+        const providerLabel =
+          providerStatus.label?.trim() || t(`providers.${providerStatus.kind}`);
         const active = provider === selectedProvider;
-        const enabled = values[provider];
-        const runtime = runtimeByProvider.get(provider);
+        const enabled = providerStatus.enabled;
+        const runtime = providerStatus.runtime;
         const catalog = catalogs[provider];
+        if (!catalog) return null;
         const phase = runtime?.phase ?? "idle";
         const dotTone: StatusTone =
-          catalog.sourceKind === "invalid" ? "danger" : phaseTone(phase, enabled);
+          providerStatus.disabledInPaseo
+            ? "muted"
+            : catalog.sourceKind === "invalid"
+              ? "danger"
+              : phaseTone(phase, enabled);
         const count = catalog.primaryModels.length + catalog.additionalModels.length;
         const countLabel = catalogLoading
           ? "…"
@@ -206,15 +239,17 @@ function ProviderSwitcherBar({
             key={provider}
             accessibilityRole="tab"
             accessibilityLabel={t("a11y.selectProvider", {
-              provider: t(`providers.${provider}`),
+              provider: providerLabel,
             })}
             accessibilityState={{ selected: active }}
             onPress={() => onSelect(provider)}
             style={({ pressed }) => ({
-              flex: 1,
+              flexGrow: 1,
+              flexShrink: 1,
+              flexBasis: compact ? "100%" : 132,
               flexDirection: "row",
               alignItems: "center",
-              justifyContent: "center",
+              justifyContent: "flex-start",
               gap: compact ? 5 : 7,
               minHeight: 36,
               paddingHorizontal: compact ? 6 : 10,
@@ -227,23 +262,37 @@ function ProviderSwitcherBar({
             })}
           >
             <StatusDot tone={dotTone} size={7} theme={theme} />
-            <Text
-              numberOfLines={1}
-              style={{
-                flexShrink: 1,
-                color: active
-                  ? theme.colors.foreground
-                  : enabled
-                    ? theme.colors.foregroundMuted
+            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: active
+                    ? theme.colors.foreground
                     : theme.colors.foregroundMuted,
-                fontSize: compact ? 12 : 13,
-                fontWeight: active ? "600" : "500",
-                lineHeight: 18,
-                opacity: enabled || active ? 1 : 0.72,
-              }}
-            >
-              {t(`providers.${provider}`)}
-            </Text>
+                  fontSize: compact ? 12 : 13,
+                  fontWeight: active ? "600" : "500",
+                  lineHeight: 17,
+                  opacity: enabled || active ? 1 : 0.72,
+                }}
+              >
+                {providerLabel}
+              </Text>
+              <Text
+                numberOfLines={1}
+                ellipsizeMode="middle"
+                style={{
+                  color: theme.colors.foregroundMuted,
+                  fontSize: 10,
+                  lineHeight: 13,
+                  opacity: providerStatus.disabledInPaseo ? 0.5 : 0.8,
+                }}
+              >
+                {provider}
+                {providerStatus.disabledInPaseo
+                  ? ` · ${t("providersSection.paseoDisabledTag")}`
+                  : ""}
+              </Text>
+            </View>
             <View
               style={{
                 paddingHorizontal: 5,
@@ -325,14 +374,66 @@ function SubTabButton({
   );
 }
 
+function SourcePathEditor({
+  providerStatus,
+  currentSourcePath,
+  busy,
+  disabled,
+  onSave,
+}: {
+  providerStatus: SyncProviderStatus;
+  currentSourcePath?: string;
+  busy: boolean;
+  disabled: boolean;
+  onSave: (sourcePath: string) => void;
+}) {
+  const { t } = useTranslation(messages);
+  const [draft, setDraft] = useState(currentSourcePath ?? "");
+  const validation = validateSourcePathOverride(draft, providerStatus.kind);
+  const format = t(`sourceFormats.${sourceFormatForKind(providerStatus.kind)}`);
+  const validationError =
+    validation.issue === "absolute"
+      ? t("providersSection.sourcePathAbsoluteError")
+      : validation.issue === "format"
+        ? t("providersSection.sourcePathFormatError", { format })
+        : undefined;
+  const normalizedCurrent = currentSourcePath?.trim() || "";
+  const unchanged = (validation.sourcePath ?? "") === normalizedCurrent;
+
+  return (
+    <>
+      <SettingsInput
+        label={t("providersSection.sourcePathLabel")}
+        hint={t("providersSection.sourcePathHint", { format })}
+        initialValue={currentSourcePath ?? ""}
+        placeholder={t("providersSection.sourcePathPlaceholder")}
+        error={validationError}
+        disabled={busy || disabled}
+        onChangeText={setDraft}
+      />
+      <SettingsAction
+        label={t("providersSection.sourcePathSaveLabel")}
+        hint={t("providersSection.sourcePathSaveHint")}
+        actionLabel={
+          busy
+            ? t("providersSection.sourcePathSaving")
+            : t("providersSection.sourcePathSave")
+        }
+        disabled={busy || disabled || Boolean(validation.issue) || unchanged}
+        onPress={() => onSave(validation.sourcePath ?? "")}
+      />
+    </>
+  );
+}
+
 export function ProviderInspector({
   values,
+  providers,
   selectedProvider,
   activeTab,
   catalogs,
   catalogLoading,
   catalogError,
-  runtimeByProvider,
   resultsByProvider,
   lastBatch,
   busy,
@@ -344,6 +445,7 @@ export function ProviderInspector({
   onSelectProvider,
   onSelectTab,
   onToggleProvider,
+  onSaveSourcePath,
   onPreviewProvider,
   onSyncProvider,
   onRetryCatalog,
@@ -352,25 +454,64 @@ export function ProviderInspector({
 }: ProviderInspectorProps) {
   const { t } = useTranslation(messages);
 
-  const enabled = values[selectedProvider];
-  const providerName = t(`providers.${selectedProvider}`);
-  const runtime = runtimeByProvider.get(selectedProvider);
-  const catalog = catalogs[selectedProvider];
-  const resultEntry = resultsByProvider[selectedProvider];
+  if (providers.length === 0) {
+    return (
+      <EmptyPanel
+        icon="server"
+        title={t("providersSection.noProvidersTitle")}
+        hint={t("providersSection.noProvidersHint")}
+        action={{
+          label: t("overview.refresh"),
+          icon: "refresh-cw",
+          onPress: onRetryCatalog,
+        }}
+        theme={theme}
+      />
+    );
+  }
+
+  const selectedStatus =
+    providers.find((provider) => provider.provider === selectedProvider) ?? providers[0]!;
+  const selectedId = selectedStatus.provider;
+  const providerName =
+    selectedStatus.label?.trim() || t(`providers.${selectedStatus.kind}`);
+  const enabled = selectedStatus.enabled;
+  const disabledInPaseo = selectedStatus.disabledInPaseo;
+  const runtime = selectedStatus.runtime;
+  const catalog = catalogs[selectedId];
+  const resultEntry = resultsByProvider[selectedId];
+  const currentSourcePath = providerPreferences(values, selectedId)?.sourcePath;
+  if (!catalog) {
+    return (
+      <EmptyPanel
+        icon="server"
+        title={t("providersSection.noProvidersTitle")}
+        hint={t("providersSection.noProvidersHint")}
+        action={{
+          label: t("overview.refresh"),
+          icon: "refresh-cw",
+          onPress: onRetryCatalog,
+        }}
+        theme={theme}
+      />
+    );
+  }
 
   const phase = runtime?.phase ?? "idle";
   const checkedText = formatTimestamp(runtime?.lastCheckedAt, locale) ?? t("time.never");
   const syncedText = formatTimestamp(runtime?.lastSyncedAt, locale) ?? t("time.never");
-  const statusHint = enabled
-    ? `${t(`phases.${phase}`)} · ${t("providersSection.timestamps", {
-        checked: checkedText,
-        synced: syncedText,
-      })}`
-    : t("providersSection.disabledHint");
+  const statusHint = disabledInPaseo
+    ? t("providersSection.paseoDisabledHint")
+    : enabled
+      ? `${t(`phases.${phase}`)} · ${t("providersSection.timestamps", {
+          checked: checkedText,
+          synced: syncedText,
+        })}`
+      : t("providersSection.disabledHint");
 
-  const previewPending = isPendingOperation("preview", selectedProvider);
-  const syncPending = isPendingOperation("sync", selectedProvider);
-  const cardActionsDisabled = actionsDisabled || !enabled;
+  const previewPending = isPendingOperation("preview", selectedId);
+  const syncPending = isPendingOperation("sync", selectedId);
+  const cardActionsDisabled = actionsDisabled || !enabled || disabledInPaseo;
 
   const previewLabel = previewPending ? t("overview.previewing") : t("providersSection.preview");
   const syncLabel = syncPending ? t("overview.syncing") : t("providersSection.sync");
@@ -389,6 +530,7 @@ export function ProviderInspector({
       {lastBatch ? (
         <BatchSummaryBanner
           batch={lastBatch}
+          providers={providers}
           resultsByProvider={resultsByProvider}
           onInspectProvider={onInspectBatchProvider}
           onDismiss={onDismissBatch}
@@ -397,11 +539,10 @@ export function ProviderInspector({
       ) : null}
 
       <ProviderSwitcherBar
-        values={values}
-        selectedProvider={selectedProvider}
+        providers={providers}
+        selectedProvider={selectedId}
         catalogs={catalogs}
         catalogLoading={catalogLoading}
-        runtimeByProvider={runtimeByProvider}
         compact={compact}
         onSelect={onSelectProvider}
         theme={theme}
@@ -412,12 +553,41 @@ export function ProviderInspector({
           label={providerName}
           hint={statusHint}
           value={enabled}
-          disabled={busy}
-          onValueChange={(nextEnabled) => onToggleProvider(selectedProvider, nextEnabled)}
+          disabled={busy || disabledInPaseo}
+          onValueChange={(nextEnabled) => onToggleProvider(selectedId, nextEnabled)}
         />
 
         <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 12 }}>
-          {enabled && runtime?.error ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <Text
+              selectable
+              style={{
+                color: theme.colors.foregroundMuted,
+                fontSize: 12,
+                lineHeight: 16,
+              }}
+            >
+              {t("providersSection.providerIdLabel")}
+            </Text>
+            <MiniTag label={selectedId} mono theme={theme} />
+            {disabledInPaseo ? (
+              <MiniTag
+                label={t("providersSection.paseoDisabledTag")}
+                tone="warning"
+                theme={theme}
+              />
+            ) : null}
+          </View>
+
+          {disabledInPaseo ? (
+            <AlertBox
+              tone="warning"
+              message={t("providersSection.paseoDisabledNotice")}
+              theme={theme}
+            />
+          ) : null}
+
+          {enabled && !disabledInPaseo && runtime?.error ? (
             <AlertBox
               tone={phase === "paused" ? "warning" : "danger"}
               message={runtime.error}
@@ -472,7 +642,7 @@ export function ProviderInspector({
                   action: previewLabel,
                   provider: providerName,
                 })}
-                onPress={() => onPreviewProvider(selectedProvider)}
+                onPress={() => onPreviewProvider(selectedId)}
                 theme={theme}
               />
               <ActionButton
@@ -486,7 +656,7 @@ export function ProviderInspector({
                   action: syncLabel,
                   provider: providerName,
                 })}
-                onPress={() => onSyncProvider(selectedProvider)}
+                onPress={() => onSyncProvider(selectedId)}
                 theme={theme}
               />
             </View>
@@ -494,35 +664,47 @@ export function ProviderInspector({
 
           {activeTab === "current" ? (
             <CurrentCatalogView
-              key={selectedProvider}
+              key={selectedId}
               catalog={catalog}
+              providerName={providerName}
               loading={catalogLoading}
               error={catalogError}
               onRetry={onRetryCatalog}
               canPreview={!cardActionsDisabled}
               previewPending={previewPending}
-              onPreview={() => onPreviewProvider(selectedProvider)}
+              onPreview={() => onPreviewProvider(selectedId)}
               theme={theme}
             />
           ) : (
             <DiffResultView
-              key={`${selectedProvider}-${resultEntry?.updatedAt ?? 0}`}
+              key={`${selectedId}-${resultEntry?.updatedAt ?? 0}`}
               entry={resultEntry}
               enabled={enabled}
               canPreview={!cardActionsDisabled}
               previewPending={previewPending}
               locale={locale}
-              onPreview={() => onPreviewProvider(selectedProvider)}
+              onPreview={() => onPreviewProvider(selectedId)}
               theme={theme}
             />
           )}
 
+          <SourcePathEditor
+            key={`${selectedId}-${currentSourcePath ?? ""}`}
+            providerStatus={selectedStatus}
+            currentSourcePath={currentSourcePath}
+            busy={busy}
+            disabled={disabledInPaseo}
+            onSave={(sourcePath) => onSaveSourcePath(selectedId, sourcePath)}
+          />
+
           <SourcePathsDisclosure
-            key={`sources-${selectedProvider}`}
+            key={`sources-${selectedId}`}
             label={t("providersSection.sourcesLabel")}
             paths={runtime?.sources ?? []}
             emptyLabel={t("providersSection.noSources")}
             accessibilityLabel={t("a11y.toggleSources")}
+            originLabel={t(`sourceOrigins.${selectedStatus.sourceOrigin}`)}
+            sourceError={selectedStatus.sourceError}
             theme={theme}
           />
         </View>

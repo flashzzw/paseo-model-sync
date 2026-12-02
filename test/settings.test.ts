@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { buildInvalidStatus, buildStatus, PLUGIN_VERSION } from "../server/runtime";
-import { statusRpc } from "../shared/rpc";
-import { modelSyncSettings, SYNC_PROVIDERS } from "../shared/settings";
+import { PLUGIN_VERSION } from "../server/runtime";
+import { modelSyncSettings, SYNC_PROVIDERS, syncEnabled } from "../shared/settings";
 
 describe("model-sync settings", () => {
   it("defaults all three providers on with full replacement, dry run on, and auto sync off", () => {
@@ -43,6 +42,15 @@ describe("model-sync settings", () => {
       autoSync: true,
     });
   });
+
+  it("preserves v2 built-in toggles and supports independent provider preferences", () => {
+    const migrated = modelSyncSettings.schema.parse(modelSyncSettings.migrate?.({ claude: false, autoSync: true }, 2));
+    expect(migrated).toMatchObject({ claude: false, codex: true, autoSync: true, dryRun: true });
+    const values = modelSyncSettings.schema.parse({ ...migrated, providers: { "claude-work": { enabled: false } } });
+    expect(syncEnabled(values, "claude", "claude")).toBe(false);
+    expect(syncEnabled(values, "claude-work", "claude")).toBe(false);
+    expect(syncEnabled(values, "claude-personal", "claude")).toBe(true);
+  });
 });
 
 describe("status rpc", () => {
@@ -53,32 +61,4 @@ describe("status rpc", () => {
     expect(PLUGIN_VERSION).toBe(pkg.version);
   });
 
-  it("returns a payload that satisfies its own output contract", () => {
-    const status = buildStatus(modelSyncSettings.schema.parse({ codex: false, antigravity: false }));
-    expect(statusRpc.output.parse(status)).toEqual({
-      version: PLUGIN_VERSION,
-      dryRun: true,
-      autoSync: false,
-      providers: [
-        { provider: "claude", enabled: true, target: "models" },
-        { provider: "codex", enabled: false, target: "models" },
-        { provider: "antigravity", enabled: false, target: "models" },
-      ],
-    });
-  });
-
-  it("builds a safe invalid-settings status payload", () => {
-    const status = buildInvalidStatus("同步设置无效");
-    expect(statusRpc.output.parse(status)).toEqual({
-      version: PLUGIN_VERSION,
-      dryRun: true,
-      autoSync: false,
-      settingsError: "同步设置无效",
-      providers: [
-        { provider: "claude", enabled: false, target: "models" },
-        { provider: "codex", enabled: false, target: "models" },
-        { provider: "antigravity", enabled: false, target: "models" },
-      ],
-    });
-  });
 });

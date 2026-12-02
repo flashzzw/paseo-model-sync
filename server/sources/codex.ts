@@ -84,11 +84,11 @@ export function parseCodexModels(
  * <name>.config.toml and are only selected through an explicit --profile, which
  * this source does not receive yet, so magpie.config.toml is deliberately ignored.
  */
-function codexPaths(home: string, configDir?: string) {
+function codexPaths(home: string, configDir?: string, explicitConfig?: string) {
   const directory = configDir || process.env.CODEX_HOME || join(home, ".codex");
   return {
     cachePath: join(directory, "models_cache.json"),
-    configPath: join(directory, "config.toml"),
+    configPath: explicitConfig ?? join(directory, "config.toml"),
   };
 }
 
@@ -187,21 +187,22 @@ function readEffectiveCodexSettings(
  * Paths for a runtime watcher. A valid catalog setting takes precedence over the legacy cache.
  * Invalid config is represented by watching config.toml itself so a repair triggers a re-read.
  */
-export async function codexSourcePaths(home: string, configDir?: string): Promise<string[]> {
-  const { cachePath, configPath } = codexPaths(home, configDir);
+export async function codexSourcePaths(home: string, configDir?: string, explicitConfig?: string): Promise<string[]> {
+  const { cachePath, configPath } = codexPaths(home, configDir, explicitConfig);
   const config = await readCodexConfig(configPath);
   if (config.state === "error") return [configPath];
-  if (config.state === "missing") return [configPath, cachePath];
+  if (config.state === "missing") return explicitConfig ? [configPath] : [configPath, cachePath];
 
   const effective = readEffectiveCodexSettings(config.table, configPath, home);
   if (!effective.ok) return [configPath];
   return [configPath, effective.settings.catalogPath ?? cachePath];
 }
 
-export async function readCodexSource(home: string, configDir?: string): Promise<ModelSourceResult> {
-  const { cachePath, configPath } = codexPaths(home, configDir);
+export async function readCodexSource(home: string, configDir?: string, explicitConfig?: string): Promise<ModelSourceResult> {
+  const { cachePath, configPath } = codexPaths(home, configDir, explicitConfig);
   const config = await readCodexConfig(configPath);
   if (config.state === "error") return { ok: false, error: config.error };
+  if (config.state === "missing" && explicitConfig) return { ok: false, error: `${configPath}：文件不存在` };
 
   const effective = readEffectiveCodexSettings(
     config.state === "valid" ? config.table : undefined,
@@ -211,18 +212,25 @@ export async function readCodexSource(home: string, configDir?: string): Promise
   if (!effective.ok) return effective;
 
   const catalogPath = effective.settings.catalogPath ?? cachePath;
+  const sources = config.state === "valid" ? [catalogPath, configPath] : [catalogPath];
+  return readCodexCatalog(catalogPath, sources, effective.settings);
+}
+
+export async function readCodexCatalog(
+  catalogPath: string,
+  sources = [catalogPath],
+  settings: EffectiveCodexSettings = {},
+): Promise<ModelSourceResult> {
   const json = await readSafeJsonFile(catalogPath);
   if (!json.ok) return json;
-
-  const sources = config.state === "valid" ? [catalogPath, configPath] : [catalogPath];
 
   try {
     return {
       ok: true,
       models: parseCodexModels(
         json.data,
-        effective.settings.model,
-        effective.settings.modelReasoningEffort,
+        settings.model,
+        settings.modelReasoningEffort,
       ),
       sources,
     };

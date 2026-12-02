@@ -3,11 +3,13 @@ import type { ProviderRuntimeStatus, SyncProviderResult } from "../shared/rpc";
 import {
   providerPreferenceKey,
   SYNC_PROVIDERS,
+  syncEnabled,
   type ModelSyncPreferences,
+  type SourceProvider,
   type SyncProvider,
 } from "../shared/settings";
 import { diffCounts } from "./diff";
-import { sourceStamp, watchSourceFiles } from "./file-monitor";
+import { sourceStamp, unrefTimer, watchSourceFiles } from "./file-monitor";
 
 type ValidSource = Extract<ModelSourceResult, { ok: true }>;
 
@@ -37,6 +39,8 @@ interface ProviderState {
   status: ProviderRuntimeStatus;
   generation: number;
   key: string;
+  preferenceKey: string;
+  kind: SourceProvider | undefined;
   enabled: boolean;
   fingerprint: string;
   attempts: number;
@@ -44,6 +48,12 @@ interface ProviderState {
   cancelSleep: (() => void) | undefined;
   stop: (() => void) | undefined;
   running: Promise<void> | undefined;
+}
+
+export interface AutoSyncTarget {
+  kind: SourceProvider;
+  enabled: boolean;
+  sourceKey: string;
 }
 
 function samePaths(a: string[], b: string[]): boolean {
@@ -54,11 +64,18 @@ function samePaths(a: string[], b: string[]): boolean {
 export function createAutoSync(deps: AutoSyncDependencies) {
   const stamp = deps.stamp ?? sourceStamp;
   const timestamp = () => (deps.now?.() ?? new Date()).toISOString();
-  const states = new Map<SyncProvider, ProviderState>(
-    SYNC_PROVIDERS.map((provider) => [provider, {
+  const states = new Map<SyncProvider, ProviderState>();
+  let disposed = false;
+
+  function stateFor(provider: SyncProvider): ProviderState {
+    const existing = states.get(provider);
+    if (existing) return existing;
+    const state: ProviderState = {
       status: { phase: "idle", sources: [] },
       generation: 0,
       key: "",
+      preferenceKey: "",
+      kind: undefined,
       enabled: false,
       fingerprint: "",
       attempts: 0,
@@ -66,9 +83,10 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       cancelSleep: undefined,
       stop: undefined,
       running: undefined,
-    }]),
-  );
-  let disposed = false;
+    };
+    states.set(provider, state);
+    return state;
+  }
 
   function setStatus(state: ProviderState, patch: Partial<ProviderRuntimeStatus>) {
     state.status = { ...state.status, ...patch };
@@ -83,7 +101,7 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       };
       const cancel = () => finish(false);
       const timer = setTimeout(() => finish(true), STABILITY_CHECK_MS);
-      timer.unref();
+      unrefTimer(timer);
       state.cancelSleep = cancel;
     });
   }
@@ -105,17 +123,18 @@ export function createAutoSync(deps: AutoSyncDependencies) {
         if (state.running === run) state.running = undefined;
       });
     }, delay);
-    state.timer.unref();
+    unrefTimer(state.timer);
   }
 
   async function check(provider: SyncProvider, generation: number) {
     const state = states.get(provider)!;
     const active = () => !disposed && state.enabled && state.generation === generation;
-    if (!active()) return;
+    const kind = state.kind;
+    if (!kind || !active()) return;
     setStatus(state, { phase: "checking", error: undefined });
     try {
       const preferences = await deps.readPreferences();
-      if (!active() || providerPreferenceKey(preferences, provider) !== state.key) return;
+      if (!active() || providerPreferenceKey(preferences, provider, kind) !== state.preferenceKey) return;
       const paths = await deps.paths(provider);
       if (!active()) return;
       if (!state.stop || !samePaths(paths, state.status.sources)) {
@@ -160,7 +179,7 @@ export function createAutoSync(deps: AutoSyncDependencies) {
 
       const current = async () =>
         active() &&
-        providerPreferenceKey(await deps.readPreferences(), provider) === state.key &&
+        providerPreferenceKey(await deps.readPreferences(), provider, kind) === state.preferenceKey &&
         await stable() &&
         active();
       // A failed/cancelled execution may already have changed config. The earlier
@@ -200,16 +219,23 @@ export function createAutoSync(deps: AutoSyncDependencies) {
   }
 
   return {
-    configure(preferences: ModelSyncPreferences | null) {
+    configure(preferences: ModelSyncPreferences | null, targets?: ReadonlyMap<SyncProvider, AutoSyncTarget>) {
       if (disposed) return;
-      for (const provider of SYNC_PROVIDERS) {
-        const state = states.get(provider)!;
-        const key = preferences ? providerPreferenceKey(preferences, provider) : "invalid";
+      const configured = targets ?? new Map(preferences ? SYNC_PROVIDERS.map((kind) => [kind, {
+        kind, enabled: syncEnabled(preferences, kind, kind), sourceKey: kind,
+      }]) : []);
+      for (const provider of new Set([...states.keys(), ...configured.keys()])) {
+        const state = stateFor(provider);
+        const target = configured.get(provider);
+        const preferenceKey = preferences && target ? providerPreferenceKey(preferences, provider, target.kind) : "";
+        const key = target ? JSON.stringify([preferenceKey, target.enabled, target.sourceKey]) : "";
         if (state.key === key) continue;
         state.generation++;
         state.key = key;
+        state.preferenceKey = preferenceKey;
+        state.kind = target?.kind;
         state.fingerprint = "";
-        state.enabled = Boolean(preferences?.autoSync && preferences[provider]);
+        state.enabled = Boolean(preferences?.autoSync && target?.enabled);
         clearTimeout(state.timer);
         state.timer = undefined;
         state.cancelSleep?.();
@@ -217,6 +243,7 @@ export function createAutoSync(deps: AutoSyncDependencies) {
         state.stop = undefined;
         setStatus(state, {
           phase: state.enabled ? "waiting" : "idle",
+          sources: [],
           error: undefined,
           summary: undefined,
           counts: undefined,
@@ -228,7 +255,7 @@ export function createAutoSync(deps: AutoSyncDependencies) {
     },
 
     status(provider: SyncProvider): ProviderRuntimeStatus {
-      const status = states.get(provider)!.status;
+      const status = states.get(provider)?.status ?? { phase: "idle", sources: [] };
       return {
         ...status,
         ...(status.counts ? { counts: { ...status.counts } } : {}),
@@ -242,7 +269,7 @@ export function createAutoSync(deps: AutoSyncDependencies) {
       dryRun: boolean,
       sourceFingerprint?: string,
     ) {
-      const state = states.get(provider)!;
+      const state = stateFor(provider);
       if (result.status === "skipped") return;
       const at = timestamp();
       if (result.status === "error") {

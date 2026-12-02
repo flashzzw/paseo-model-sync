@@ -16,9 +16,9 @@ beforeEach(()=>{
   fake.listHosts.mockResolvedValue({self:{serverId:"fixture"}});
 });
 afterEach(async()=>{await Promise.all(dirs.splice(0).map(dir=>rm(dir,{recursive:true,force:true})));});
-async function home() {
+async function home(listen="0.0.0.0:6768") {
   const dir=await mkdtemp(join(tmpdir(),"model-sync-connection-")); dirs.push(dir);
-  await writeFile(join(dir,"paseo.pid"),JSON.stringify({pid:100,startedAt:"fixture",listen:"0.0.0.0:6768",serverId:"fixture"}));
+  await writeFile(join(dir,"paseo.pid"),JSON.stringify({pid:100,startedAt:"fixture",listen,serverId:"fixture"}));
   await writeFile(join(dir,"local-credential"),"a".repeat(43));
   return dir;
 }
@@ -40,6 +40,15 @@ it("connects without a plugin handler and closes after the work",async()=>{
   expect(work).toHaveBeenCalledOnce();
   expect(fake.close).toHaveBeenCalledOnce();
   expect(createHostClient).toHaveBeenCalledWith("127.0.0.1:6768",expect.objectContaining({reconnect:{enabled:false}}));
+  expect(vi.mocked(createHostClient).mock.calls.at(-1)![1].transportFactory).toBeUndefined();
+});
+it.skipIf(process.platform !== "win32")("uses Windows pipe transport for named-pipe targets",async()=>{
+  const pipe=String.raw`\\.\pipe\model-sync-connection-fixture`;
+  const dir=await home(pipe);
+  await withLocalPaseo(dir,async()=>undefined);
+  const options=vi.mocked(createHostClient).mock.calls.at(-1)![1];
+  expect(createHostClient).toHaveBeenCalledWith(pipe,expect.objectContaining({reconnect:{enabled:false}}));
+  expect(options.transportFactory).toBeTypeOf("function");
 });
 it("rejects another daemon's identity before exposing its config API",async()=>{
   const dir=await home();

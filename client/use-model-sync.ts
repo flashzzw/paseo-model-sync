@@ -4,10 +4,10 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { previewRpc, statusRpc, syncRpc } from "../shared/rpc";
 import {
-  enabledProviders,
   modelSyncSettings,
-  SYNC_PROVIDERS,
   type ModelSyncPreferences,
+  providerPreferences,
+  type ProviderPreferences,
   type SyncProvider,
 } from "../shared/settings";
 import { parseAllProviderCatalogs } from "./catalog";
@@ -35,6 +35,8 @@ export interface BatchOperationSummary {
 
 const STATUS_POLL_MS = 3000;
 
+type ProviderPreferencePatch = Partial<ProviderPreferences>;
+
 export function useModelSyncController(hostId: string) {
   const { t, locale } = useTranslation(messages);
   const toast = useToast();
@@ -44,7 +46,7 @@ export function useModelSyncController(hostId: string) {
   const preview = useRpc(previewRpc);
   const sync = useRpc(syncRpc);
 
-  const [selectedProvider, setSelectedProvider] = useState<SyncProvider>("claude");
+  const [selectedProvider, setSelectedProvider] = useState<SyncProvider>();
   const [activeTab, setActiveTab] = useState<InspectorTab>("current");
   const [resultsByProvider, setResultsByProvider] = useState<
     Partial<Record<SyncProvider, ProviderOperationEntry>>
@@ -64,6 +66,20 @@ export function useModelSyncController(hostId: string) {
     retry: false,
     networkMode: "always",
   });
+  const providers = status.data?.providers ?? [];
+  const providerIds = useMemo(
+    () => providers.map((provider) => provider.provider),
+    [providers],
+  );
+
+  useEffect(() => {
+    if (providers.length === 0) return;
+    setSelectedProvider((current) =>
+      providers.some((provider) => provider.provider === current)
+        ? current
+        : providers[0]!.provider,
+    );
+  }, [providers]);
 
   const currentConfig = useQuery({
     queryKey: ["model-sync", "paseo-config", hostId],
@@ -154,13 +170,15 @@ export function useModelSyncController(hostId: string) {
   });
 
   const catalogs = useMemo(
-    () => parseAllProviderCatalogs(currentConfig.data, providerSnapshot.data),
-    [currentConfig.data, providerSnapshot.data],
+    () => parseAllProviderCatalogs(currentConfig.data, providerSnapshot.data, providerIds),
+    [currentConfig.data, providerIds, providerSnapshot.data],
   );
 
   const busy = settings.saving || settingsAction !== null || operation.isPending;
   const values = settings.status === "ready" ? settings.values : undefined;
-  const selected = values ? enabledProviders(values) : [];
+  const selected = providers
+    .filter((provider) => provider.enabled && !provider.disabledInPaseo)
+    .map((provider) => provider.provider);
   const saveError =
     settings.saveError ??
     settingsActionError ??
@@ -183,8 +201,8 @@ export function useModelSyncController(hostId: string) {
     void providerSnapshot.refetch();
   }
 
-  async function save(patch: Partial<ModelSyncPreferences>) {
-    if (actionLock.current || busy || settings.status !== "ready") return;
+  async function save(patch: Partial<ModelSyncPreferences>): Promise<boolean> {
+    if (actionLock.current || busy || settings.status !== "ready") return false;
     actionLock.current = true;
     setSettingsAction("save");
     setSaveFailed(false);
@@ -195,26 +213,54 @@ export function useModelSyncController(hostId: string) {
       if (saved) {
         operation.reset();
         setLastBatch(null);
-        // Drop cached diff results for any provider that was just toggled off.
-        const disabledProviders = SYNC_PROVIDERS.filter((provider) => patch[provider] === false);
-        if (disabledProviders.length > 0) {
-          setResultsByProvider((prev) => {
-            const next = { ...prev };
-            for (const provider of disabledProviders) {
-              delete next[provider];
-            }
-            return next;
-          });
-        }
         void status.refetch();
         toast.show(t("toast.settingsSaved"), { variant: "success", durationMs: 1800 });
       }
+      return saved;
     } catch (error) {
       setSaveFailed(true);
       setSettingsActionError(errorMessage(error));
+      return false;
     } finally {
       actionLock.current = false;
       setSettingsAction(null);
+    }
+  }
+
+  async function saveProvider(
+    provider: SyncProvider,
+    patch: ProviderPreferencePatch,
+  ): Promise<void> {
+    if (busy || settings.status !== "ready") return;
+    const providerStatus = providers.find((item) => item.provider === provider);
+    if (!providerStatus || providerStatus.disabledInPaseo) return;
+
+    const current = providerPreferences(settings.values, provider) ?? {};
+    const nextProvider: ProviderPreferences = { ...current };
+    if (patch.enabled !== undefined) {
+      nextProvider.enabled = patch.enabled;
+    }
+    if (patch.sourcePath !== undefined) {
+      const sourcePath = patch.sourcePath.trim();
+      if (sourcePath) {
+        nextProvider.sourcePath = sourcePath;
+      } else {
+        delete nextProvider.sourcePath;
+      }
+    }
+
+    const saved = await save({
+      providers: {
+        ...(settings.values.providers ?? {}),
+        [provider]: nextProvider,
+      },
+    });
+    if (saved && (patch.enabled === false || patch.sourcePath !== undefined)) {
+      setResultsByProvider((prev) => {
+        const next = { ...prev };
+        delete next[provider];
+        return next;
+      });
     }
   }
 
@@ -261,7 +307,12 @@ export function useModelSyncController(hostId: string) {
   }
 
   function run(kind: OperationRequest["kind"], provider?: SyncProvider) {
-    if (actionLock.current || actionsDisabled || (provider && !values?.[provider])) return;
+    const providerCanRun =
+      provider !== undefined &&
+      providers.some(
+        (item) => item.provider === provider && item.enabled && !item.disabledInPaseo,
+      );
+    if (actionLock.current || actionsDisabled || (provider && !providerCanRun)) return;
     if (kind === "sync" && values?.dryRun) return;
     actionLock.current = true;
     operation.mutate({ kind, provider });
@@ -290,6 +341,7 @@ export function useModelSyncController(hostId: string) {
     catalogs,
     operation,
     values,
+    providers,
     selected,
     selectedProvider,
     setSelectedProvider,
@@ -305,6 +357,7 @@ export function useModelSyncController(hostId: string) {
     saveError,
     actionsDisabled,
     save,
+    saveProvider,
     reloadSettings,
     resetSettings,
     refreshAll,

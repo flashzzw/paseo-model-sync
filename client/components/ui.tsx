@@ -442,12 +442,16 @@ export function SourcePathsDisclosure({
   paths,
   emptyLabel,
   accessibilityLabel,
+  originLabel,
+  sourceError,
   theme,
 }: {
   label: string;
   paths: readonly string[];
   emptyLabel: string;
   accessibilityLabel: string;
+  originLabel?: string;
+  sourceError?: string;
   theme: PluginTheme;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -490,6 +494,7 @@ export function SourcePathsDisclosure({
         >
           {label}
         </Text>
+        {originLabel ? <MiniTag label={originLabel} theme={theme} /> : null}
         <Text
           numberOfLines={1}
           ellipsizeMode="middle"
@@ -511,6 +516,12 @@ export function SourcePathsDisclosure({
           />
         ) : null}
       </Pressable>
+
+      {sourceError ? (
+        <View style={{ paddingHorizontal: 10, paddingBottom: 8 }}>
+          <AlertBox tone="danger" message={sourceError} theme={theme} />
+        </View>
+      ) : null}
 
       {expanded && paths.length > 0 ? (
         <View

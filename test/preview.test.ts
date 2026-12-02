@@ -20,7 +20,8 @@ function dependencies(config: unknown = {}) {
 describe("buildPreview", () => {
   it("exposes the schema constraints for provider selection and mandatory dry-run output", () => {
     expect(previewRpc.input.parse({})).toEqual({});
-    expect(previewRpc.input.safeParse({ provider: "other" }).success).toBe(false);
+    expect(previewRpc.input.parse({ provider: "claude-work" })).toEqual({ provider: "claude-work" });
+    expect(previewRpc.input.safeParse({ provider: "claude.work" }).success).toBe(false);
     expect(previewRpc.output.safeParse({ dryRun: false, results: [] }).success).toBe(false);
   });
 

@@ -134,8 +134,11 @@ function describeClaudeModel(id: string, routed: string, description?: string): 
   return description?.trim() ? `${description} · ${routedNote}` : routedNote;
 }
 
-export async function readClaudeSource(configDir: string): Promise<ModelSourceResult> {
-  const path = join(configDir, "settings.json");
+export function readClaudeSource(configDir: string): Promise<ModelSourceResult> {
+  return readClaudeSettingsFile(join(configDir, "settings.json"));
+}
+
+export async function readClaudeSettingsFile(path: string): Promise<ModelSourceResult> {
   const json = await readSafeJsonFile(path);
   if (!json.ok) return json;
 

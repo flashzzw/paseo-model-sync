@@ -5,6 +5,11 @@ import { isMissingFile } from "./errors";
 
 const WATCH_REATTACH_INTERVAL_MS = 30_000;
 
+// The client typings also declare numeric timers, while the daemon returns Node timers.
+export function unrefTimer(timer: number | NodeJS.Timeout): void {
+  if (typeof timer !== "number") timer.unref();
+}
+
 /** Metadata only: never cache or log source contents, which may contain credentials. */
 export async function sourceStamp(paths: string[]): Promise<string> {
   return JSON.stringify(await Promise.all(paths.map(async (path) => {
@@ -56,7 +61,7 @@ export function watchSourceFiles(paths: string[], changed: () => void): () => vo
     attach();
     changed();
   }, WATCH_REATTACH_INTERVAL_MS);
-  periodic.unref();
+  unrefTimer(periodic);
 
   return () => {
     clearInterval(periodic);

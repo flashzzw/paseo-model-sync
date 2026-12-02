@@ -1,7 +1,7 @@
 import { defineRpc, type RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
 import { DiffCountsSchema, MODEL_DIFF_FIELDS, PaseoModelSchema } from "./model";
-import { SYNC_PROVIDERS } from "./settings";
+import { providerIdSchema, SYNC_PROVIDERS } from "./settings";
 
 export const RUNTIME_PHASES = [
   "idle",
@@ -26,7 +26,12 @@ export const runtimeStatusSchema = z.object({
 export type ProviderRuntimeStatus = z.output<typeof runtimeStatusSchema>;
 
 const providerStatusSchema = z.object({
-  provider: z.enum(SYNC_PROVIDERS),
+  provider: providerIdSchema,
+  kind: z.enum(SYNC_PROVIDERS),
+  label: z.string().optional(),
+  sourceOrigin: z.enum(["provider", "daemon", "default", "override", "unresolved"]),
+  sourceError: z.string().optional(),
+  disabledInPaseo: z.boolean(),
   enabled: z.boolean(),
   target: z.literal("models"),
   runtime: runtimeStatusSchema.optional(),
@@ -59,7 +64,7 @@ export type PreviewModel = z.output<typeof previewModelSchema>;
 
 const previewOkSchema = z.object({
   status: z.literal("ok"),
-  provider: z.enum(SYNC_PROVIDERS),
+  provider: providerIdSchema,
   target: z.literal("models"),
   sources: z.array(z.string()),
   summary: z.string(),
@@ -76,18 +81,18 @@ const previewOkSchema = z.object({
 
 const skippedSchema = z.object({
   status: z.literal("skipped"),
-  provider: z.enum(SYNC_PROVIDERS),
+  provider: providerIdSchema,
   reason: z.string(),
 });
 
 const errorSchema = z.object({
   status: z.literal("error"),
-  provider: z.enum(SYNC_PROVIDERS),
+  provider: providerIdSchema,
   error: z.string(),
 });
 
 const providerInputSchema = z.object({
-  provider: z.enum(SYNC_PROVIDERS).optional(),
+  provider: providerIdSchema.optional(),
 });
 
 /** Computes a preview only, regardless of the saved dryRun setting. */
@@ -115,6 +120,7 @@ export const syncRpc = defineRpc({
 });
 
 export type StatusOutput = RpcOutput<typeof statusRpc>;
+export type SyncProviderStatus = StatusOutput["providers"][number];
 export type PreviewOutput = RpcOutput<typeof previewRpc>;
 export type SyncOutput = RpcOutput<typeof syncRpc>;
 export type PreviewProviderResult = PreviewOutput["results"][number];

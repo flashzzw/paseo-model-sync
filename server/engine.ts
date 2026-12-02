@@ -8,12 +8,13 @@ import { safeErrorMessage } from "./errors";
 
 export interface PreviewDependencies {
   preferences: ModelSyncPreferences;
+  providers?: ReadonlyMap<SyncProvider, { enabled: boolean }>;
   readSource(provider: SyncProvider): Promise<ModelSourceResult>;
   readConfig(): Promise<CurrentModelsConfig>;
 }
 
 export type ModelsConfigPatch = {
-  providers: Partial<Record<SyncProvider, { models: PaseoModel[]; additionalModels: PaseoModel[] }>>;
+  providers: Record<SyncProvider, { models: PaseoModel[]; additionalModels: PaseoModel[] }>;
 };
 
 export interface SyncDependencies extends PreviewDependencies {
@@ -51,7 +52,12 @@ type PreparedProvider =
   | Exclude<PreviewProviderResult, { status: "ok" }>;
 
 async function prepareProvider(deps: PreviewDependencies, provider: SyncProvider): Promise<PreparedProvider> {
-  if (!deps.preferences[provider]) return { status: "skipped", provider, reason: "已在设置中停用" };
+  const kind = SYNC_PROVIDERS.find((id) => id === provider);
+  const enabled = deps.providers
+    ? deps.providers.get(provider)?.enabled
+    : kind && deps.preferences[kind];
+  if (enabled === undefined) return { status: "skipped", provider, reason: "本机 Paseo 未接入可同步的 provider" };
+  if (!enabled) return { status: "skipped", provider, reason: "已在设置中停用" };
   let failure = "无法读取本地模型源";
   try {
     const source = await deps.readSource(provider);
@@ -80,7 +86,7 @@ async function prepareProvider(deps: PreviewDependencies, provider: SyncProvider
 
 export async function buildPreview(deps: PreviewDependencies, input: RpcInput<typeof previewRpc>): Promise<RpcOutput<typeof previewRpc>> {
   const results: PreviewProviderResult[] = [];
-  for (const provider of input.provider ? [input.provider] : SYNC_PROVIDERS) {
+  for (const provider of input.provider ? [input.provider] : deps.providers?.keys() ?? SYNC_PROVIDERS) {
     const prepared = await prepareProvider(deps, provider);
     results.push(prepared.status === "ok" ? prepared.result : prepared);
   }
@@ -89,7 +95,7 @@ export async function buildPreview(deps: PreviewDependencies, input: RpcInput<ty
 
 export async function executeSync(deps: SyncDependencies, input: RpcInput<typeof syncRpc>): Promise<RpcOutput<typeof syncRpc>> {
   const results: RpcOutput<typeof syncRpc>["results"] = [];
-  for (const provider of input.provider ? [input.provider] : SYNC_PROVIDERS) {
+  for (const provider of input.provider ? [input.provider] : deps.providers?.keys() ?? SYNC_PROVIDERS) {
     const prepared = await prepareProvider(deps, provider);
     if (prepared.status !== "ok") {
       results.push(prepared);

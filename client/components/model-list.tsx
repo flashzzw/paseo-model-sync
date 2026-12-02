@@ -238,16 +238,17 @@ function ConfigJsonModal({
   open,
   onOpenChange,
   catalog,
+  providerName,
   theme,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   catalog: ProviderCatalogState;
+  providerName: string;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
-  const providerName = t(`providers.${catalog.provider}`);
 
   function handleCopyJson() {
     void copyText(catalog.rawConfigJson)
@@ -325,6 +326,7 @@ function ConfigJsonModal({
 
 export function CurrentCatalogView({
   catalog,
+  providerName,
   loading,
   error,
   onRetry,
@@ -334,6 +336,7 @@ export function CurrentCatalogView({
   theme,
 }: {
   catalog: ProviderCatalogState;
+  providerName: string;
   loading: boolean;
   error?: string;
   onRetry: () => void;
@@ -584,6 +587,7 @@ export function CurrentCatalogView({
         open={jsonOpen}
         onOpenChange={setJsonOpen}
         catalog={catalog}
+        providerName={providerName}
         theme={theme}
       />
     </View>

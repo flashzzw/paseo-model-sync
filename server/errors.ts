@@ -38,7 +38,8 @@ export async function readSafeJsonFile(path: string): Promise<SafeJsonReadResult
   }
 
   try {
-    return { ok: true, data: JSON.parse(content) as unknown };
+    const json = content.startsWith("\uFEFF") ? content.slice(1) : content;
+    return { ok: true, data: JSON.parse(json) as unknown };
   } catch {
     return { ok: false, error: `${path}：JSON 格式无效` };
   }

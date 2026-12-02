@@ -8,7 +8,6 @@ import {
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
-import { SYNC_PROVIDERS } from "../shared/settings";
 import { summarizeCatalogCounts } from "./catalog";
 import { ProviderInspector } from "./components/provider-inspector";
 import { ActionButton, AlertBox, StatusBadge } from "./components/ui";
@@ -30,6 +29,7 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
     catalogs,
     operation,
     values,
+    providers,
     selected,
     selectedProvider,
     setSelectedProvider,
@@ -45,6 +45,7 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
     saveError,
     actionsDisabled,
     save,
+    saveProvider,
     reloadSettings,
     resetSettings,
     refreshAll,
@@ -94,16 +95,12 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
               tone: "accent",
             };
 
-  const runtimeByProvider = new Map(
-    status.data?.providers.map((item) => [item.provider, item.runtime]) ?? [],
-  );
-
   const catalogCounts = summarizeCatalogCounts(catalogs);
   const statusSummaryHint =
     !currentConfig.isPending && !currentConfig.isError && values
       ? `${overviewState.hint} · ${t("overview.summaryMeta", {
           enabled: selected.length,
-          total: SYNC_PROVIDERS.length,
+          total: providers.length,
           models: catalogCounts.effectiveCount,
         })}`
       : overviewState.hint;
@@ -315,12 +312,12 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
           >
             <ProviderInspector
               values={settings.values}
+              providers={providers}
               selectedProvider={selectedProvider}
               activeTab={activeTab}
               catalogs={catalogs}
               catalogLoading={currentConfig.isPending}
               catalogError={currentConfig.isError ? errorMessage(currentConfig.error) : undefined}
-              runtimeByProvider={runtimeByProvider}
               resultsByProvider={resultsByProvider}
               lastBatch={lastBatch}
               busy={busy}
@@ -331,7 +328,12 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
               theme={theme}
               onSelectProvider={setSelectedProvider}
               onSelectTab={setActiveTab}
-              onToggleProvider={(provider, nextEnabled) => void save({ [provider]: nextEnabled })}
+              onToggleProvider={(provider, nextEnabled) =>
+                void saveProvider(provider, { enabled: nextEnabled })
+              }
+              onSaveSourcePath={(provider, sourcePath) =>
+                void saveProvider(provider, { sourcePath })
+              }
               onPreviewProvider={(provider) => run("preview", provider)}
               onSyncProvider={(provider) => run("sync", provider)}
               onRetryCatalog={refreshAll}

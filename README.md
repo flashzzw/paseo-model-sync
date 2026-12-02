@@ -19,10 +19,15 @@ Git installation runs `npm ci --omit=dev --ignore-scripts` to install locked run
 New installations start with **Auto sync** off and **Sync mode** set to **Preview only**
 (`dryRun: true`).
 
+Install Model Sync separately on each Linux, WSL, or Windows daemon whose models you want to
+sync. Each installation uses that daemon's configured or discovered providers, provider launch
+settings, and local files. Use the host picker to select an installation in the Paseo client.
+
 ## Replacement model
 
-Source files are read only on the daemon host and are never edited. Each enabled provider has a
-fixed Paseo target, `providers.<provider>.models`.
+Source files are read only on the daemon host. Each enabled provider has a separate target,
+`providers.<provider-id>.models`. For example, a custom `claude-work` provider that extends
+`claude` uses the Claude parser and writes `providers.claude-work.models`.
 
 An applied sync replaces that provider's complete model list in source order. The plugin sends one
 config patch containing the new `models` array and `additionalModels: []`, then reads both fields
@@ -53,11 +58,23 @@ An empty local source list is handled explicitly:
 
 ## Provider sources
 
-| Provider | Local source on the daemon host | Paseo target |
+The plugin uses Paseo's provider definitions and discovery. A provider with `extends` uses the
+supported parser of its base provider and the launch settings inherited through its provider chain.
+For a standard launch, provider-level `CLAUDE_CONFIG_DIR` or `CODEX_HOME` takes precedence over
+the daemon environment. An explicitly empty value uses the default directory. Home-relative paths
+use the daemon account's home directory (`%USERPROFILE%` for a typical Windows daemon).
+
+| Provider family | Model source on the daemon host | Source file override |
 | --- | --- | --- |
-| **Claude Code** | `<CLAUDE_CONFIG_DIR>/settings.json`, or `~/.claude/settings.json` when the variable is unset or empty | `providers.claude.models` |
-| **Codex** | `config.toml` and its effective catalog under `CODEX_HOME`, or under `~/.codex` when the variable is unset | `providers.codex.models` |
-| **Antigravity/Magpie** | `~/.gemini/antigravity-cli/magpie-settings.json` | `providers.antigravity.models` |
+| **Claude Code** | `<CLAUDE_CONFIG_DIR>/settings.json` or `~/.claude/settings.json` | Claude settings JSON |
+| **Codex** | `config.toml` and its effective catalog under `CODEX_HOME` or `~/.codex` | Codex configuration TOML or model catalog JSON |
+| **Antigravity/Magpie** | `~/.gemini/antigravity-cli/magpie-settings.json` | Magpie settings JSON |
+
+The provider inspector shows the selected paths and how the plugin resolved them. Enter a source
+file override when a launcher keeps its configuration path inside a script or when arguments such
+as Claude `--settings` or Codex `--profile` change the effective settings. Clear the override to
+resume automatic path resolution. A missing or invalid explicit file is reported on that provider.
+Antigravity/Magpie keeps its standard path unless an override is saved for that provider.
 
 ### Claude Code
 
@@ -99,8 +116,8 @@ An empty local source list is handled explicitly:
   descriptions, reasoning levels, and their order. A selected `model` and supported
   `model_reasoning_effort` set the model and reasoning defaults.
 - A missing or blank display name uses the model ID as the label.
-- Named `<profile>.config.toml` files selected through an explicit Codex `--profile` are outside
-  this source.
+- When the launch selects a named profile, choose a source override for the intended TOML or
+  catalog JSON. A direct JSON override uses the model defaults present in that catalog.
 
 ### Antigravity/Magpie
 
@@ -122,7 +139,7 @@ An empty local source list is handled explicitly:
 
 ## Settings
 
-Settings schema version 2 contains three provider toggles plus the sync controls.
+Settings schema version 3 stores sync controls and per-provider overrides on each daemon.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -131,10 +148,12 @@ Settings schema version 2 contains three provider toggles plus the sync controls
 | `antigravity` | `true` | Include Antigravity/Magpie in status, preview, sync, and auto-sync operations. |
 | `dryRun` | `true` | **Preview only** mode. Operations compute diffs without writing Paseo config. |
 | `autoSync` | `false` | Watch enabled providers' source files in the background. |
+| `providers.<provider-id>.enabled` | Inherits the saved toggle for the three built-in IDs. Other supported providers start enabled. | Enable or disable syncing this specific provider. |
+| `providers.<provider-id>.sourcePath` | Automatic resolution | Use a specific source file on this daemon. |
 
-Version 1 preferences migrate to version 2 by preserving the provider toggles, `dryRun`, and
-`autoSync`. The obsolete per-provider target choices are discarded, and `antigravity` defaults to
-enabled. On the next applied sync, any legacy `additionalModels` overlay is cleared.
+Version 1 and 2 preferences migrate by preserving the provider toggles, `dryRun`, and `autoSync`.
+The version 1 per-provider target choices are discarded. On the next applied sync, any legacy
+`additionalModels` overlay is cleared.
 
 Open **Settings → Plugins → Model Sync → Sync Settings** for the provider cards, the full model
 list each provider will have in Paseo after a sync (with added, changed, and removed entries
@@ -145,9 +164,9 @@ invalid saved settings.
 
 | RPC | Input | Behavior |
 | --- | --- | --- |
-| `model-sync.status` | `{}` | Returns the plugin version, saved settings or `settingsError`, and runtime status for all three providers. |
-| `model-sync.preview` | `{ provider?: "claude" \| "codex" \| "antigravity" }` | Computes a read-only preview for one provider or all enabled providers. Each result carries `models`: the complete ordered catalog Paseo will hold after the sync, each entry tagged `added`, `changed`, `unchanged`, or `removed`, followed by the removed entries. |
-| `model-sync.sync` | `{ provider?: "claude" \| "codex" \| "antigravity" }` | Applies the preview when saved `dryRun` is `false`. Each result includes `written`. |
+| `model-sync.status` | `{}` | Returns the version, saved settings or `settingsError`, and resolved paths, origins, and runtime status for supported providers on this daemon. |
+| `model-sync.preview` | `{ provider?: string }` | Computes a read-only preview by provider ID, or for all eligible providers. Each result carries the complete ordered catalog after sync, with change tags and removed entries. |
+| `model-sync.sync` | `{ provider?: string }` | Applies the preview when saved `dryRun` is `false`. Each successful result includes `written`. |
 
 ## Automatic synchronization
 
@@ -160,6 +179,8 @@ invalid saved settings.
   followed by a 250 millisecond stability check.
 - A 30 second consistency check reattaches watchers and catches missed events or newly created
   directories.
+- The daemon's provider definitions are rechecked every 30 seconds. When a provider's resolved
+  source changes, auto-sync switches its watch to the new source. Writes revalidate the source.
 - Preview, manual sync, and auto-sync share one sequential queue. Settings and source stability
   are checked again at the write boundary.
 
@@ -173,7 +194,7 @@ invalid saved settings.
 - Sends nothing to external services.
 - Background sync connects only to the local daemon for the same Paseo home. It uses
   `paseo.pid` and `local-credential`, verifies the daemon identity, and accepts only local listener
-  addresses.
+  addresses, including local TCP, Unix sockets, and Windows named pipes.
 
 ## Project structure
 

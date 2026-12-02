@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { URL } from "node:url";
 import { z } from "zod";
 import { ModelSyncError } from "./errors";
+import { createWindowsPipeTransportFactory, localWindowsPipePath } from "./windows-pipe";
 
 const PASEO_COMPAT_VERSION = "0.17.3";
 const CONNECT_TIMEOUT_MS = 5000;
@@ -28,9 +29,8 @@ async function readDaemonLock(lockPath: string): Promise<DaemonInstance> {
 
 /** Only the daemon in this Paseo home may receive its local credential. */
 export function localConnectionTarget(listen: string): string {
-  if (listen.startsWith("\\\\.\\pipe\\")) return listen;
+  if (localWindowsPipePath(listen)) return listen;
   if (listen.startsWith("unix:///")) return listen;
-  if (listen.startsWith("pipe://\\\\.\\pipe\\")) return listen;
   if (listen.startsWith("/")) return `unix://${listen}`;
   const url = new URL(`http://${listen.replace(/^tcp:\/\//, "")}`);
   if (url.username || url.password || url.pathname !== "/" || url.search || url.hash || !url.port) {
@@ -52,6 +52,7 @@ export async function withLocalPaseo<T>(home: string, work: (paseo: PaseoApi) =>
     const target = localConnectionTarget(instance.listen);
     const credential = (await readFile(join(home, "local-credential"), "utf8")).trim();
     if (!CREDENTIAL_PATTERN.test(credential)) throw new Error("invalid credential");
+    const windowsPipePath = localWindowsPipePath(target);
 
     client = createHostClient(target, {
       clientId: `model-sync-${randomUUID()}`,
@@ -62,6 +63,7 @@ export async function withLocalPaseo<T>(home: string, work: (paseo: PaseoApi) =>
       reconnect: { enabled: false },
       suppressSendErrors: true,
       logger: { debug() {}, info() {}, warn() {}, error() {} },
+      ...(windowsPipePath ? { transportFactory: createWindowsPipeTransportFactory(windowsPipePath) } : {}),
     });
     await client.connect();
 

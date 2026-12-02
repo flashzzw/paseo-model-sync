@@ -2,6 +2,7 @@
 
 Model Sync synchronizes local **Claude Code**, **Codex**, and **Antigravity/Magpie** model
 configuration into the corresponding Paseo provider catalogs on the daemon host.
+Each Linux, WSL, or Windows daemon can have its own installation and settings.
 
 Open **Settings → Plugins → Model Sync → Sync Settings** to inspect live status, preview the
 model list each provider will have in Paseo after a sync, apply a sync, or enable background
@@ -11,7 +12,8 @@ auto-sync. The settings screen follows Paseo's `en` / `zh-CN` language and theme
 
 - Synchronization is strictly one way, from local tool configuration to Paseo. Source files are
   read only and never modified.
-- Every provider writes the same fixed target, `providers.<provider>.models`.
+- Each provider writes its own `providers.<provider-id>.models`, including custom IDs that
+  extend a supported provider.
 - An applied sync replaces the complete provider catalog in source order. The plugin patches
   `models` to the source list and `additionalModels` to an empty array in one operation.
 - Entries missing from the source are removed. Added and changed entries are written. Order-only
@@ -32,11 +34,12 @@ is empty and does not perform the deletion automatically.
 
 ## Sources
 
-| Provider | Source on the daemon host | Paseo target |
-| --- | --- | --- |
-| **Claude Code** | `<CLAUDE_CONFIG_DIR>/settings.json`, or `~/.claude/settings.json` when unset or empty | `providers.claude.models` |
-| **Codex** | `config.toml` and its effective catalog under `CODEX_HOME`, or `~/.codex` when unset | `providers.codex.models` |
-| **Antigravity/Magpie** | `~/.gemini/antigravity-cli/magpie-settings.json` | `providers.antigravity.models` |
+Model Sync uses the provider definitions and discovery on the selected daemon. Claude Code
+uses `CLAUDE_CONFIG_DIR` when set by the provider or daemon and `~/.claude` by default.
+Codex uses `CODEX_HOME` or `~/.codex`. Antigravity reads
+`~/.gemini/antigravity-cli/magpie-settings.json`. These paths are relative to the daemon
+account's home. The provider inspector shows each resolved source. A per-provider source file
+override can point to a JSON settings or catalog file, or to a Codex configuration TOML.
 
 ### Claude Code
 
@@ -61,8 +64,8 @@ distinguishable in the Paseo picker and in the preview.
 Reads the normal `config.toml`, including `model`, `model_reasoning_effort`, and
 `model_catalog_json`. A configured catalog takes precedence over `models_cache.json`, supports
 paths relative to the config file and `~/` paths, and fails closed when missing or invalid. With
-no configured catalog, `models_cache.json` is used. Named profile config files selected through an
-explicit Codex `--profile` are outside this source.
+no configured catalog, `models_cache.json` is used. A launch with an explicit Codex `--profile`
+needs a source override for the intended file.
 
 ### Antigravity/Magpie
 
@@ -77,8 +80,8 @@ at each launch, with the selected model first, and expose the configured thinkin
 
 ## Settings migration
 
-Settings version 2 preserves the legacy Claude and Codex toggles, `dryRun`, and `autoSync`. It
-discards the obsolete per-provider target choices and enables Antigravity by default.
+Settings version 3 preserves the legacy provider toggles, `dryRun`, and `autoSync` and supports
+independent preferences for each provider ID.
 
 ## Safety
 
@@ -88,7 +91,7 @@ discards the obsolete per-provider target choices and enables Antigravity by def
   parser excerpts.
 - The plugin sends nothing to external services.
 - Background sync uses the local daemon's `paseo.pid` and `local-credential` for the same Paseo
-  home, verifies daemon identity, and permits only local listener addresses.
+  home, verifies daemon identity, and uses local TCP, Unix sockets, or Windows named pipes.
 - Read and parse failures preserve the current Paseo catalog and retry after 1 second, 3 seconds,
   and 10 seconds.
 
