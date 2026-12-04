@@ -13,7 +13,7 @@
     "paseo-plugin.json",
     "OVERVIEW.md",
     "README.md",
-    "assets/icon.png",
+    "assets/",
     "index.server.ts",
     "index.client.tsx",
     "client/",
