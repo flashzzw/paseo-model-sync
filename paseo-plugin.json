@@ -1,7 +1,7 @@
 {
   "id": "model-sync",
   "name": "Model Sync",
-  "description": "Replace Paseo model catalogs from Claude Code, Codex and Antigravity settings, with previews and optional auto-sync.",
+  "description": "Inspect and synchronize Paseo model catalogs from Claude Code, Codex, OpenCode, Pi, Oh My Pi, Antigravity, and Paseo JSON sources, with live previews and optional auto-sync.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-overview.png",
@@ -10,7 +10,7 @@
   "translations": {
     "zh-CN": {
       "name": "模型同步",
-      "description": "从 Claude Code、Codex 和 Antigravity 设置同步 Paseo 模型目录，支持预览和可选自动同步。"
+      "description": "查看并同步来自 Claude Code、Codex、OpenCode、Pi、Oh My Pi、Antigravity 与 Paseo JSON 的 Paseo 模型目录，支持实时预览与可选自动同步。"
     }
   },
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],

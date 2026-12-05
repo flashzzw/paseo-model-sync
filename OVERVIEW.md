@@ -1,103 +1,38 @@
 # Model Sync overview
 
-Model Sync synchronizes local **Claude Code**, **Codex**, and **Antigravity/Magpie** model
-configuration into the corresponding Paseo provider catalogs on the daemon host.
-Each Linux, WSL, or Windows daemon can have its own installation and settings.
+Model Sync lets you inspect every coding agent configured or available on a Paseo daemon and synchronize local tool model catalogs one way into Paseo's provider configuration.
 
-Open **Settings → Plugins → Model Sync → Sync Settings** to inspect live status, preview the
-model list each provider will have in Paseo after a sync, apply a sync, or enable background
-auto-sync. The settings screen follows Paseo's `en` / `zh-CN` language and theme.
+Supported native source formats include **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi (OMP)**, **Antigravity/Magpie**, and generic **Paseo Models JSON**. Agents without a local model file (such as **GitHub Copilot** and unbound custom **ACP** providers) stay visible as **Catalog only** so you can inspect their live Paseo models or bind a source format at any time.
+
+Open **Settings → Plugins → Model Sync → Sync Settings** to browse agents, inspect live Paseo catalogs (list or raw JSON), preview diffs, apply syncs, or enable daemon-side background auto-sync. The UI follows Paseo's `en` / `zh-CN` language and theme.
 
 ## How a sync works
 
-- Synchronization is strictly one way, from local tool configuration to Paseo. Source files are
-  read only and never modified.
-- Each provider writes its own `providers.<provider-id>.models`, including custom IDs that
-  extend a supported provider.
-- An applied sync replaces the complete provider catalog in source order. The plugin patches
-  `models` to the source list and `additionalModels` to an empty array in one operation.
-- Entries missing from the source are removed. Added and changed entries are written. Order-only
-  changes are applied.
-- A legacy `additionalModels` overlay is cleared even when the `models` array already matches.
-- The plugin reads the patch response back and reports success only when `models` matches in
-  content and order and the overlay is empty.
-- Paseo starts in **Preview only** (`dryRun: true`) with **Auto sync** off and all three providers
-  enabled. Preview always stays read only. Toggling auto-sync never changes the sync mode.
-- Disabling a provider leaves its current Paseo catalog untouched.
+- Synchronization is strictly one way, from local daemon-host files to Paseo. Source files are read only.
+- Each provider writes only its own `providers.<provider-id>.models`, including custom `extends` variants.
+- An applied sync replaces the complete provider catalog in source order (`models` + `additionalModels: []`) and verifies the read-back matches before reporting success.
+- **Manual Preview** is always read-only; **Manual Sync** always applies (with a quick confirmation when syncing without a preview or when removing/clearing models).
+- **Auto-sync mode** controls background file watching independently: **Off**, **Watch & preview** (caches diffs without writing), or **Watch & auto-apply** (automatically writes non-empty diffs and pauses on empty sources).
 
-### Empty catalogs
+## Provider binding and sources
 
-A manual sync with an empty local source writes `models: []` and `additionalModels: []`. Paseo
-then uses its provider discovery result as the effective catalog, so the picker may still contain
-provider-discovered models, with no additional overlay. Background auto-sync pauses when a source
-is empty and does not perform the deletion automatically.
-
-## Sources
-
-Model Sync uses the provider definitions and discovery on the selected daemon. Claude Code
-uses `CLAUDE_CONFIG_DIR` when set by the provider or daemon and `~/.claude` by default.
-Codex uses `CODEX_HOME` or `~/.codex`. Antigravity reads
-`~/.gemini/antigravity-cli/magpie-settings.json`. These paths are relative to the daemon
-account's home. The provider inspector shows each resolved source. A per-provider source file
-override can point to a JSON settings or catalog file, or to a Codex configuration TOML.
-
-### Claude Code
-
-Normal mode reads `modelPicker.options`, then top-level `model`, then the supported
-`ANTHROPIC_*` model fields. IDs are trimmed, blank IDs are skipped, and the first duplicate wins.
-Picker descriptions and non-blank labels are preserved. Missing or blank labels use the model ID.
-The top-level model supplies the default flag, and capability rules can add thinking levels.
-
-When `modelPicker.replaceBuiltInOptions` is `true`, the catalog uses the picker options and the
-configured default. A routed default keeps its configured ID, including any `[1m]` suffix. If that
-ID is absent from the picker, the first matching tier supplies its position, label, and description.
-Entries with identical routed IDs share one row, keeping the configured default or the first entry
-in picker order. Context and effort suffixes distinguish routes.
-
-Picker entries named `opus`, `sonnet`, `haiku`, or `fable` are tier selectors that Magpie routes
-through `ANTHROPIC_DEFAULT_<TIER>_MODEL`. The plugin keeps their picker label and appends
-`→ <routed model>` to the description, so several tiers that share one label remain
-distinguishable in the Paseo picker and in the preview.
-
-### Codex
-
-Reads the normal `config.toml`, including `model`, `model_reasoning_effort`, and
-`model_catalog_json`. A configured catalog takes precedence over `models_cache.json`, supports
-paths relative to the config file and `~/` paths, and fails closed when missing or invalid. With
-no configured catalog, `models_cache.json` is used. A launch with an explicit Codex `--profile`
-needs a source override for the intended file.
-
-### Antigravity/Magpie
-
-Reads `magpie/<modelName>` base rows and `magpie/<modelName>:<level>` preset rows from
-`customModelsConfig.customModels`. The bare `modelName` becomes the Paseo ID. Each Magpie model
-requires a base row, and configured presets become thinking options alongside `default`.
-
-The Antigravity ACP launcher must declare and accept the same bare model IDs that the plugin
-publishes to Paseo. The plugin does not inspect or validate the launcher.
-Launchers using `AGY_LLM_GATEWAY_MODELS` should derive the list from the configured base rows
-at each launch, with the selected model first, and expose the configured thinking presets through ACP.
+- Auto-bound agents (**Claude Code**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi**, **Antigravity**, and any custom `extends` variant) automatically select their matching source format and default enabled state.
+- Any provider can override its **Source format** and **Source path** inside its detail modal, or reset back to automatic resolution in one click.
+- Built-in **Paseo Models JSON** lets custom or ACP agents sync from a standard JSON model list (`PaseoModel[]` or `{ "models": [...] }`).
+- Every adapter fails closed when custom wrapper scripts, inline config env vars, or explicit profile flags prevent safe path resolution.
 
 ## Settings migration
 
-Settings version 3 preserves the legacy provider toggles, `dryRun`, and `autoSync` and supports
-independent preferences for each provider ID.
+Settings schema v4 stores `autoSyncMode` and per-provider `{ enabled, sourceFormat, sourcePath }` under `providers.<id>`. Saved v1, v2, and v3 settings migrate automatically without losing toggles or overrides.
 
 ## Safety
 
-- Source reads stay on the daemon host. Tool credential files are never opened, and Claude
-  credential-like environment values are ignored.
-- RPC outputs and UI errors contain paths and safe parser messages without raw file contents or
-  parser excerpts.
-- The plugin sends nothing to external services.
-- Background sync uses the local daemon's `paseo.pid` and `local-credential` for the same Paseo
-  home, verifies daemon identity, and uses local TCP, Unix sockets, or Windows named pipes.
-- Read and parse failures preserve the current Paseo catalog and retry after 1 second, 3 seconds,
-  and 10 seconds.
+- Source reads stay on the daemon host. Tool credential files are never opened, and credential fields inside config files are ignored.
+- Server-to-client diagnostics use structured secret-free codes and localized messages without raw file contents or parser excerpts.
+- Background sync connects only to the local Paseo daemon over verified local transports (loopback TCP, Unix socket, or Windows named pipe).
 
 ## Limits
 
 - Requires Paseo `>= 0.17.3` on both daemon and client.
 - Background auto-sync requires the daemon's local listener and credential.
-- Changes in Paseo are not synchronized back to Claude Code, Codex, or Antigravity.
-- External catalog tools must update the corresponding local source before Model Sync runs.
+- Changes in Paseo are not synchronized back to local tool configs.
