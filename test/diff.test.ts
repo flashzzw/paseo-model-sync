@@ -1,23 +1,56 @@
 import { describe, expect, it } from "vitest";
-import type { PaseoModel } from "../shared/model";
-import { diffModels, summarizeDiff, type ModelDiff } from "../server/diff";
+import { mergeCatalogModels, type PaseoModel } from "../shared/model";
+import { diffModels } from "../server/diff";
+import { ModelSyncError } from "../server/errors";
 
 function model(id: string, label = id.toUpperCase(), extra: Partial<PaseoModel> = {}): PaseoModel {
   return { id, label, ...extra };
 }
 
-function ids(models: PaseoModel[]): string[] {
+function ids(models: readonly PaseoModel[]): string[] {
   return models.map((entry) => entry.id);
 }
 
+function catchDiagnostic(fn: () => unknown) {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ModelSyncError);
+    return (error as ModelSyncError).diagnostic;
+  }
+  throw new Error("Expected ModelSyncError");
+}
+
+describe("mergeCatalogModels", () => {
+  it("overlays additionalModels by ID without double-counting and appends new ones", () => {
+    const merged = mergeCatalogModels(
+      [model("a", "Base A"), model("b", "Base B")],
+      [model("a", "Overlay A"), model("c", "Extra C")],
+    );
+    expect(merged).toEqual([
+      model("a", "Overlay A"),
+      model("b", "Base B"),
+      model("c", "Extra C"),
+    ]);
+  });
+});
+
 describe("diffModels", () => {
-  it("rejects duplicate IDs in every input list", () => {
-    expect(() => diffModels([], [model("a"), model("a", "Later", { isDefault: true })]))
-      .toThrow("源模型列表包含重复 ID");
-    expect(() => diffModels([model("manual"), model("manual")], [model("a")]))
-      .toThrow("Paseo 当前配置包含重复 ID");
-    expect(() => diffModels([], [model("a")], [model("legacy"), model("legacy")]))
-      .toThrow("Paseo 附加配置包含重复 ID");
+  it("rejects duplicate IDs in every input list with structured diagnostics", () => {
+    expect(catchDiagnostic(() => diffModels([], [model("a"), model("a", "Later")]))).toEqual({
+      code: "duplicate_model_ids",
+      params: { side: "source" },
+    });
+    expect(catchDiagnostic(() => diffModels([model("m"), model("m")], [model("a")]))).toEqual({
+      code: "duplicate_model_ids",
+      params: { side: "current" },
+    });
+    expect(
+      catchDiagnostic(() => diffModels([], [model("a")], [model("legacy"), model("legacy")])),
+    ).toEqual({
+      code: "duplicate_model_ids",
+      params: { side: "additional" },
+    });
   });
 
   it("uses the complete desired list as the replacement result", () => {
@@ -32,40 +65,28 @@ describe("diffModels", () => {
       ],
     );
 
-    expect(diff).toMatchObject({
-      added: ["new"],
-      removed: ["manual"],
-      changed: [{ id: "example", fields: ["label", "isDefault"] }],
-      unchanged: [],
-      kept: [],
-      reordered: false,
-    });
+    expect(diff.counts).toEqual({ added: 1, changed: 1, removed: 1, unchanged: 0 });
+    expect(diff.reordered).toBe(false);
     expect(diff.next).toEqual([
       model("example", "Example", { isDefault: true }),
       model("new"),
     ]);
-    expect(diff.changes).toEqual([
+    expect(diff.models).toEqual([
       { change: "changed", model: model("example", "Example", { isDefault: true }), fields: ["label", "isDefault"] },
       { change: "added", model: model("new") },
       { change: "removed", model: model("manual", "Manual", { isDefault: true }) },
     ]);
   });
 
-  it("reports order-only changes when the IDs and model values are otherwise equal", () => {
+  it("reports order-only changes when IDs and model values are otherwise equal", () => {
     const diff = diffModels([model("a"), model("b"), model("c")], [
       model("c"),
       model("a"),
       model("b"),
     ]);
 
-    expect(diff).toMatchObject({
-      added: [],
-      removed: [],
-      changed: [],
-      unchanged: ["c", "a", "b"],
-      kept: [],
-      reordered: true,
-    });
+    expect(diff.counts).toEqual({ added: 0, changed: 0, removed: 0, unchanged: 3 });
+    expect(diff.reordered).toBe(true);
     expect(ids(diff.next)).toEqual(["c", "a", "b"]);
   });
 
@@ -76,64 +97,70 @@ describe("diffModels", () => {
       [model("a", "Overlay override"), model("legacy")],
     );
 
-    expect(diff).toMatchObject({
-      added: [],
-      removed: ["legacy"],
-      changed: [{ id: "a", fields: ["label"] }],
-      unchanged: [],
-      kept: [],
-      reordered: false,
-    });
+    expect(diff.counts).toEqual({ added: 0, changed: 1, removed: 1, unchanged: 0 });
+    expect(diff.models).toEqual([
+      { change: "changed", model: model("a", "Base"), fields: ["label"] },
+      { change: "removed", model: model("legacy") },
+    ]);
     expect(diff.next).toEqual([model("a", "Base")]);
   });
 
   it("treats absent and false default flags as equal", () => {
     const diff = diffModels(
-      [model("a", "A", {
-        isDefault: false,
-        thinkingOptions: [{ id: "low", label: "Low", isDefault: false }],
-      })],
+      [
+        model("a", "A", {
+          isDefault: false,
+          thinkingOptions: [{ id: "low", label: "Low", isDefault: false }],
+        }),
+      ],
       [model("a", "A", { thinkingOptions: [{ id: "low", label: "Low" }] })],
     );
 
-    expect(diff.changed).toEqual([]);
-    expect(diff.unchanged).toEqual(["a"]);
+    expect(diff.counts).toEqual({ added: 0, changed: 0, removed: 0, unchanged: 1 });
     expect(diff.reordered).toBe(false);
   });
 
   it("treats thinkingOptions order as meaningful", () => {
     const diff = diffModels(
-      [model("m", "M", {
-        thinkingOptions: [{ id: "low", label: "Low" }, { id: "high", label: "High" }],
-      })],
-      [model("m", "M", {
-        thinkingOptions: [{ id: "high", label: "High" }, { id: "low", label: "Low" }],
-      })],
+      [
+        model("m", "M", {
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High" },
+          ],
+        }),
+      ],
+      [
+        model("m", "M", {
+          thinkingOptions: [
+            { id: "high", label: "High" },
+            { id: "low", label: "Low" },
+          ],
+        }),
+      ],
     );
 
-    expect(diff.changed).toEqual([{ id: "m", fields: ["thinkingOptions"] }]);
-  });
-
-  it("reports a no-op only when models and order already match", () => {
-    const desired = [model("a"), model("b")];
-    const diff = diffModels(desired, desired);
-
-    expect(diff).toMatchObject({
-      added: [],
-      removed: [],
-      changed: [],
-      unchanged: ["a", "b"],
-      kept: [],
-      reordered: false,
-    });
-    expect(diff.next).toEqual(desired);
+    expect(diff.models).toEqual([
+      {
+        change: "changed",
+        model: model("m", "M", {
+          thinkingOptions: [
+            { id: "high", label: "High" },
+            { id: "low", label: "Low" },
+          ],
+        }),
+        fields: ["thinkingOptions"],
+      },
+    ]);
   });
 
   it("does not mutate inputs and returns detached model data", () => {
     const current = [model("a")];
-    const desired = [model("b", "B", {
-      thinkingOptions: [{ id: "high", label: "High" }],
-    })];
+    const desired = [
+      model("b", "B", {
+        thinkingOptions: [{ id: "high", label: "High" }],
+      }),
+    ];
     const before = structuredClone({ current, desired });
 
     const diff = diffModels(current, desired);
@@ -145,25 +172,7 @@ describe("diffModels", () => {
 
   it("treats an undefined current list as empty", () => {
     const diff = diffModels(undefined, [model("a"), model("b")]);
-    expect(diff.added).toEqual(["a", "b"]);
-    expect(diff.removed).toEqual([]);
+    expect(diff.counts).toEqual({ added: 2, changed: 0, removed: 0, unchanged: 0 });
     expect(ids(diff.next)).toEqual(["a", "b"]);
-  });
-});
-
-describe("summarizeDiff", () => {
-  it("renders one localized summary line", () => {
-    const diff: ModelDiff = {
-      added: ["a", "b"],
-      removed: ["c"],
-      changed: [{ id: "d", fields: ["label"] }],
-      unchanged: ["e", "f"],
-      kept: [],
-      changes: [],
-      reordered: true,
-      next: [],
-    };
-
-    expect(summarizeDiff(diff)).toBe("新增 2，更新 1，移除 1，保留 0，未变 2");
   });
 });

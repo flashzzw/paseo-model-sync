@@ -5,14 +5,13 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { URL } from "node:url";
 import { z } from "zod";
-import { ModelSyncError } from "./errors";
+import { diagnosticError, ModelSyncError } from "./errors";
 import { createWindowsPipeTransportFactory, localWindowsPipePath } from "./windows-pipe";
 
 const PASEO_COMPAT_VERSION = "0.17.3";
 const CONNECT_TIMEOUT_MS = 5000;
 const CREDENTIAL_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "[::]"]);
-const CONNECTION_FAILED_ERROR = "无法连接本机 Paseo 服务，稍后将自动重试；请确认 Paseo 正在运行";
 
 const instanceSchema = z.object({
   pid: z.number().int().positive(),
@@ -32,12 +31,17 @@ export function localConnectionTarget(listen: string): string {
   if (localWindowsPipePath(listen)) return listen;
   if (listen.startsWith("unix:///")) return listen;
   if (listen.startsWith("/")) return `unix://${listen}`;
-  const url = new URL(`http://${listen.replace(/^tcp:\/\//, "")}`);
+  let url: URL;
+  try {
+    url = new URL(`http://${listen.replace(/^tcp:\/\//, "")}`);
+  } catch {
+    throw diagnosticError("paseo_invalid_listen");
+  }
   if (url.username || url.password || url.pathname !== "/" || url.search || url.hash || !url.port) {
-    throw new ModelSyncError("本机 Paseo 监听地址无效");
+    throw diagnosticError("paseo_invalid_listen");
   }
   if (!LOCAL_HOSTS.has(url.hostname)) {
-    throw new ModelSyncError("自动同步仅允许连接本机 Paseo 服务");
+    throw diagnosticError("paseo_non_local_host");
   }
   const host = url.hostname === "0.0.0.0" ? "127.0.0.1" : url.hostname === "[::]" ? "[::1]" : url.hostname;
   return `${host}:${url.port}`;
@@ -77,10 +81,11 @@ export async function withLocalPaseo<T>(home: string, work: (paseo: PaseoApi) =>
     ) {
       throw new Error("daemon instance changed");
     }
-  } catch {
+  } catch (error) {
     await client?.close().catch(() => undefined);
+    if (error instanceof ModelSyncError) throw error;
     // SDK and JSON errors may contain credentials or unrelated configuration.
-    throw new ModelSyncError(CONNECTION_FAILED_ERROR);
+    throw diagnosticError("paseo_connection_failed");
   }
   try {
     return await work(createPaseoApi(client));

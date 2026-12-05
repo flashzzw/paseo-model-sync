@@ -1,15 +1,15 @@
 import type { PluginPaseoApi } from "@getpaseo/plugin/client";
-import { z } from "zod";
-import { PaseoModelSchema, type PaseoModel, type PaseoThinkingOption } from "../shared/model";
-import { SYNC_PROVIDERS, type SyncProvider } from "../shared/settings";
+import {
+  mergeCatalogModels,
+  parsePaseoModelList,
+  type ParsedModelList,
+  type PaseoModel,
+  type PaseoThinkingOption,
+} from "../shared/model";
+import type { SyncProvider } from "../shared/settings";
 
 export type DaemonConfig = Awaited<ReturnType<PluginPaseoApi["config"]["get"]>>["config"];
 export type ProviderSnapshot = Awaited<ReturnType<PluginPaseoApi["providers"]["snapshot"]>>;
-
-export type ParsedModelList =
-  | { state: "unset" }
-  | { state: "configured"; models: PaseoModel[] }
-  | { state: "invalid"; error: string };
 
 export type CatalogSourceKind = "configured" | "discovered" | "empty" | "invalid";
 
@@ -18,6 +18,8 @@ export interface ProviderCatalogState {
   configured: ParsedModelList;
   additional: ParsedModelList;
   discovered: PaseoModel[];
+  /** Deduplicated effective catalog matching Paseo's merge rules (primary overlaid by additional). */
+  effectiveModels: PaseoModel[];
   primaryModels: PaseoModel[];
   additionalModels: PaseoModel[];
   sourceKind: CatalogSourceKind;
@@ -37,25 +39,6 @@ type ProviderConfigLike = {
 export type DaemonConfigLike = {
   readonly providers?: Readonly<Record<string, ProviderConfigLike | undefined>>;
 };
-
-function formatZodIssues(issues: readonly z.core.$ZodIssue[]): string {
-  return issues
-    .slice(0, 3)
-    .map((issue) => {
-      const path = issue.path.length > 0 ? issue.path.map(String).join(".") : "<root>";
-      return `${path}: ${issue.message}`;
-    })
-    .join("; ");
-}
-
-function parseModelList(raw: unknown): ParsedModelList {
-  if (raw === undefined) return { state: "unset" };
-  const parsed = z.array(PaseoModelSchema).safeParse(raw);
-  if (parsed.success) {
-    return { state: "configured", models: parsed.data };
-  }
-  return { state: "invalid", error: formatZodIssues(parsed.error.issues) };
-}
 
 function normalizeSnapshotModels(
   snapshot: ProviderSnapshot | undefined,
@@ -108,8 +91,8 @@ export function parseProviderCatalog(
   provider: SyncProvider,
 ): ProviderCatalogState {
   const providerConfig = config?.providers?.[provider] as ProviderConfigLike | undefined;
-  const configured = parseModelList(providerConfig?.models);
-  const additional = parseModelList(providerConfig?.additionalModels);
+  const configured = parsePaseoModelList(providerConfig?.models, 3);
+  const additional = parsePaseoModelList(providerConfig?.additionalModels, 3);
   const discovered = normalizeSnapshotModels(snapshot, provider);
 
   const additionalModels = additional.state === "configured" ? additional.models : [];
@@ -134,15 +117,20 @@ export function parseProviderCatalog(
     primaryModels = [];
   }
 
-  const defaultModel =
-    primaryModels.find((model) => model.isDefault === true) ??
-    additionalModels.find((model) => model.isDefault === true);
+  // Merge using the same overlay semantics Paseo and server/diff.ts apply (no double-counting!).
+  const effectiveModels =
+    sourceKind !== "invalid"
+      ? mergeCatalogModels(primaryModels, additionalModels)
+      : primaryModels;
+
+  const defaultModel = effectiveModels.find((model) => model.isDefault === true);
 
   return {
     provider,
     configured,
     additional,
     discovered,
+    effectiveModels,
     primaryModels,
     additionalModels,
     sourceKind,
@@ -157,7 +145,7 @@ export function parseProviderCatalog(
 export function parseAllProviderCatalogs(
   config: DaemonConfig | DaemonConfigLike | undefined,
   snapshot: ProviderSnapshot | undefined,
-  providers: readonly SyncProvider[] = SYNC_PROVIDERS,
+  providers: readonly SyncProvider[],
 ): Record<SyncProvider, ProviderCatalogState> {
   const catalogs: Record<SyncProvider, ProviderCatalogState> = {};
   for (const provider of providers) {
@@ -199,7 +187,7 @@ export function summarizeCatalogCounts(
     if (item.configured.state === "configured") {
       configuredCount += item.configured.models.length;
     }
-    effectiveCount += item.primaryModels.length + item.additionalModels.length;
+    effectiveCount += item.effectiveModels.length;
     overlayCount += item.additionalModels.length;
   }
   return { configuredCount, effectiveCount, overlayCount };

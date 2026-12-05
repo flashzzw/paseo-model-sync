@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PaseoModelSchema, PaseoThinkingOptionSchema } from "../shared/model";
-import { claudeThinkingOptions, parseClaudeCapabilities, parseClaudeModels, readClaudeSource } from "../server/sources/claude";
+import { claudeThinkingOptions, parseClaudeCapabilities, parseClaudeModels, readClaudeSettingsFile } from "../server/sources/claude";
+import { ModelSyncError } from "../server/errors";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const filesystem = await importOriginal<typeof import("node:fs/promises")>();
@@ -301,20 +302,37 @@ describe("parseClaudeModels", () => {
     [{ modelPicker: { options: [{ model: "example", label: 12345 }] } }, "modelPicker.options.0.label"],
     [{ modelPicker: { options: [{ model: "example", description: false }] } }, "modelPicker.options.0.description"],
   ])("rejects invalid structure with a field path: %j", (value, path) => {
-    expect(() => parseClaudeModels(value)).toThrow(`Claude 配置结构无效：${path}:`);
+    try {
+      parseClaudeModels(value);
+      expect.fail("expected throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ModelSyncError);
+      const diag = (error as ModelSyncError).diagnostic;
+      expect(diag.code).toBe("invalid_source_schema");
+      expect(diag.params?.detail).toContain(`${path}:`);
+    }
   });
 
   it("reports all invalid field paths without quoting any supplied values", () => {
-    expect(() => parseClaudeModels({ model: 12345, effortLevel: false, env: { ANTHROPIC_AUTH_TOKEN: token } }))
-      .toThrow("Claude 配置结构无效：model: Invalid input: expected string, received number; effortLevel: Invalid input: expected string, received boolean");
+    try {
+      parseClaudeModels({ model: 12345, effortLevel: false, env: { ANTHROPIC_AUTH_TOKEN: token } });
+      expect.fail("expected throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ModelSyncError);
+      const diag = (error as ModelSyncError).diagnostic;
+      expect(diag.code).toBe("invalid_source_schema");
+      expect(diag.params?.detail).toContain("model: Invalid input");
+      expect(diag.params?.detail).toContain("effortLevel: Invalid input");
+      expect(JSON.stringify(diag)).not.toContain(token);
+    }
   });
 });
 
-describe("readClaudeSource", () => {
+describe("readClaudeSettingsFile", () => {
   it("reads JSON with a UTF-8 BOM", async () => {
     vi.mocked(readFile).mockResolvedValueOnce('\uFEFF{"model":"example"}');
     const path = join(fixtures, "claude", "settings.json");
-    expect(await readClaudeSource(join(fixtures, "claude"))).toEqual({
+    expect(await readClaudeSettingsFile(path)).toEqual({
       ok: true,
       models: [{ id: "example", label: "example", isDefault: true }],
       sources: [path],
@@ -323,40 +341,56 @@ describe("readClaudeSource", () => {
 
   it("reads exactly settings.json in the supplied config directory and returns its source path", async () => {
     const dir = join(fixtures, "claude");
-    const result = await readClaudeSource(dir);
-    expect(result).toEqual({ ok: true, models: parseClaudeModels(settings), sources: [join(dir, "settings.json")] });
-    expect(readFile).toHaveBeenCalledExactlyOnceWith(join(dir, "settings.json"), "utf8");
+    const path = join(dir, "settings.json");
+    const result = await readClaudeSettingsFile(path);
+    expect(result).toEqual({ ok: true, models: parseClaudeModels(settings), sources: [path] });
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(path, "utf8");
     expect(JSON.stringify(result)).not.toContain(token);
     if (result.ok) expect(result.models.map((model) => PaseoModelSchema.parse(model))).toEqual(result.models);
   });
 
-  it("reports ENOENT for a missing file", async () => {
-    const dir = join(fixtures, "claude-missing");
-    expect(await readClaudeSource(dir)).toEqual({ ok: false, error: `${join(dir, "settings.json")}：无法读取（ENOENT）` });
-    expect(readFile).toHaveBeenCalledExactlyOnceWith(join(dir, "settings.json"), "utf8");
+  it("reports file_missing for a missing file", async () => {
+    const path = join(fixtures, "claude-missing", "settings.json");
+    expect(await readClaudeSettingsFile(path)).toEqual({
+      ok: false,
+      error: { code: "file_missing", params: { path } },
+    });
+    expect(readFile).toHaveBeenCalledExactlyOnceWith(path, "utf8");
   });
 
   it.each([
-    ["claude-invalid-json", "JSON 格式无效"],
-    ["claude-invalid-shape", "Claude 配置结构无效：effortLevel:"],
-  ])("reports %s without file contents or credentials", async (fixture, reason) => {
-    const dir = join(fixtures, fixture);
-    const result = await readClaudeSource(dir);
-    expect(result).toEqual({ ok: false, error: expect.stringContaining(`${join(dir, "settings.json")}：${reason}`) });
+    ["claude-invalid-json", "invalid_json"],
+    ["claude-invalid-shape", "invalid_source_schema"],
+  ])("reports %s without file contents or credentials", async (fixture, code) => {
+    const path = join(fixtures, fixture, "settings.json");
+    const result = await readClaudeSettingsFile(path);
+    expect(result.ok).toBe(false);
     if (!result.ok) {
+      expect(result.error.code).toBe(code);
+      expect(result.error.params?.path).toBe(path);
+      const serialized = JSON.stringify(result);
       for (const value of [token, "ANTHROPIC_AUTH_TOKEN", "invalid-fixture-json", "private-default-model", "12345", "67890"]) {
-        expect(result.error).not.toContain(value);
+        expect(serialized).not.toContain(value);
       }
       if (fixture === "claude-invalid-shape") {
-        expect(result.error).toContain("modelPicker.options.0.model:");
-        expect(result.error).toContain("modelPicker.options.0.label:");
+        expect(result.error.params?.detail).toContain("effortLevel:");
+        expect(result.error.params?.detail).toContain("modelPicker.options.0.model:");
+        expect(result.error.params?.detail).toContain("modelPicker.options.0.label:");
       }
     }
   });
 
   it.each(["EACCES", undefined])("redacts read errors and reports only the file and code: %s", async (code) => {
     vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error(`private file contents: ${token}`), { code }));
-    const dir = join(fixtures, "claude");
-    expect(await readClaudeSource(dir)).toEqual({ ok: false, error: `${join(dir, "settings.json")}：无法读取（${code ?? "读取失败"}）` });
+    const path = join(fixtures, "claude", "settings.json");
+    const result = await readClaudeSettingsFile(path);
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "file_read_failed",
+        params: code ? { path, reason: code } : { path },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(token);
   });
 });

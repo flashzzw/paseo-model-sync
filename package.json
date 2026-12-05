@@ -1,8 +1,8 @@
 {
   "name": "paseo-model-sync",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Paseo plugin: sync Claude Code, Codex and Antigravity model lists into Paseo's provider config.",
+  "description": "Paseo plugin: inspect and synchronize model catalogs from Claude Code, Codex, OpenCode, Pi, Oh My Pi, Antigravity, and generic Paseo JSON into Paseo.",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -27,17 +27,18 @@
   "dependencies": {
     "@getpaseo/client": "0.17.3",
     "smol-toml": "^1.9.1",
-    "ws": "8.23.1"
+    "ws": "8.23.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.17.3",
     "@getpaseo/protocol": "0.17.3",
+    "@tanstack/react-query": "^5.0.0",
     "@types/node": "^24.0.0",
     "@types/react": "~19.2.0",
     "@types/ws": "^8.18.2",
     "react": "19.2.3",
     "react-native": "0.86.3",
-    "@tanstack/react-query": "^5.0.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.0",
     "zod": "^4.4.3"

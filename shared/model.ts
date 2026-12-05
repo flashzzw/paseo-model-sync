@@ -21,35 +21,115 @@ export type PaseoThinkingOption = z.output<typeof PaseoThinkingOptionSchema>;
 export const MODEL_DIFF_FIELDS = ["label", "description", "isDefault", "thinkingOptions"] as const;
 export type ModelDiffField = (typeof MODEL_DIFF_FIELDS)[number];
 
+export const MODEL_CHANGE_KINDS = ["added", "changed", "unchanged", "removed"] as const;
+export type ModelChangeKind = (typeof MODEL_CHANGE_KINDS)[number];
+
+/** One model as it will appear in Paseo after a sync, or as it stood before removal. */
+export const PreviewModelSchema = z.object({
+  change: z.enum(MODEL_CHANGE_KINDS),
+  model: PaseoModelSchema,
+  // Present only when `change === "changed"`.
+  fields: z.array(z.enum(MODEL_DIFF_FIELDS)).optional(),
+});
+export type PreviewModel = z.output<typeof PreviewModelSchema>;
+
 export const DiffCountsSchema = z.object({
   added: z.number().int().nonnegative(),
   changed: z.number().int().nonnegative(),
   removed: z.number().int().nonnegative(),
-  kept: z.number().int().nonnegative(),
   unchanged: z.number().int().nonnegative(),
 });
 export type DiffCounts = z.output<typeof DiffCountsSchema>;
 
-export function diffCounts(diff: {
-  added: readonly unknown[];
-  changed: readonly unknown[];
-  removed: readonly unknown[];
-  kept: readonly unknown[];
-  unchanged: readonly unknown[];
-}): DiffCounts {
-  return {
-    added: diff.added.length,
-    changed: diff.changed.length,
-    removed: diff.removed.length,
-    kept: diff.kept.length,
-    unchanged: diff.unchanged.length,
-  };
+export function countPreviewModels(models: readonly Pick<PreviewModel, "change">[]): DiffCounts {
+  let added = 0;
+  let changed = 0;
+  let removed = 0;
+  let unchanged = 0;
+  for (const item of models) {
+    switch (item.change) {
+      case "added":
+        added += 1;
+        break;
+      case "changed":
+        changed += 1;
+        break;
+      case "removed":
+        removed += 1;
+        break;
+      case "unchanged":
+        unchanged += 1;
+        break;
+    }
+  }
+  return { added, changed, removed, unchanged };
 }
 
-export type ModelSourceResult =
-  | { ok: true; models: PaseoModel[]; sources: string[] }
-  | { ok: false; error: string };
+export function hasPreviewChanges(result: {
+  readonly counts: DiffCounts;
+  readonly reordered?: boolean;
+  readonly clearsAdditionalModels?: boolean;
+}): boolean {
+  return (
+    result.counts.added > 0 ||
+    result.counts.changed > 0 ||
+    result.counts.removed > 0 ||
+    Boolean(result.reordered) ||
+    Boolean(result.clearsAdditionalModels)
+  );
+}
 
-export function effortLabel(id: string): string {
-  return id === "xhigh" ? "Extra High" : id.charAt(0).toUpperCase() + id.slice(1);
+export function formatZodIssues(
+  issues: readonly z.core.$ZodIssue[],
+  rootLabel = "<root>",
+  maxIssues?: number,
+): string {
+  const slice = maxIssues === undefined ? issues : issues.slice(0, maxIssues);
+  return slice
+    .map((issue) => `${issue.path.length === 0 ? rootLabel : issue.path.map(String).join(".")}: ${issue.message}`)
+    .join("; ");
+}
+
+export type ParsedModelList =
+  | { state: "unset" }
+  | { state: "configured"; models: PaseoModel[] }
+  | { state: "invalid"; error: string };
+
+export function parsePaseoModelList(raw: unknown, maxIssues?: number): ParsedModelList {
+  if (raw === undefined) return { state: "unset" };
+  const parsed = z.array(PaseoModelSchema).safeParse(raw);
+  if (parsed.success) {
+    return { state: "configured", models: parsed.data };
+  }
+  return { state: "invalid", error: formatZodIssues(parsed.error.issues, "<root>", maxIssues) };
+}
+
+/**
+ * Matches Paseo's effective catalog merge: `additional` overrides entries with matching IDs in
+ * `base`, appends new IDs in order, and when any additional entry sets `isDefault: true`, clears
+ * `isDefault` from every entry outside `additional`'s defaults.
+ */
+export function mergeCatalogModels(
+  base: readonly PaseoModel[],
+  additional: readonly PaseoModel[],
+): PaseoModel[] {
+  const merged = new Map<string, PaseoModel>();
+  for (const model of base) {
+    merged.set(model.id, model);
+  }
+  const overlayDefaults = new Set(additional.filter((model) => model.isDefault === true).map((model) => model.id));
+  for (const model of additional) {
+    const existing = merged.get(model.id);
+    merged.set(model.id, existing ? { ...existing, ...model } : model);
+  }
+  if (overlayDefaults.size === 0) {
+    return [...merged.values()];
+  }
+  return [...merged.values()].map((model) =>
+    overlayDefaults.has(model.id)
+      ? { ...model, isDefault: true }
+      : model.isDefault
+        ? { ...model, isDefault: false }
+        : model,
+  );
 }

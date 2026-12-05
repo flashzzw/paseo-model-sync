@@ -1,15 +1,19 @@
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { z } from "zod";
+import { diag, type Diagnostic } from "../../shared/diagnostics";
+import { formatZodIssues, type PaseoModel, type PaseoThinkingOption } from "../../shared/model";
+import { diagnosticError } from "../errors";
 import {
+  EFFORT_ORDER,
   effortLabel,
+  isRecord,
+  readSafeJsonFile,
+  validateAbsolutePath,
   type ModelSourceResult,
-  type PaseoModel,
-  type PaseoThinkingOption,
-} from "../../shared/model";
-import { formatZodIssues, ModelSyncError, readSafeJsonFile } from "../errors";
+} from "./io";
+import type { SourceFormatAdapter } from "./types";
 
 const MAGPIE_PREFIX = "magpie/";
-const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 
 const CustomModelRowSchema = z.object({
   modelName: z.string(),
@@ -30,10 +34,6 @@ interface ModelRows {
   allRows: CanonicalRow[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function nonEmpty(value: string): boolean {
   return value.trim() !== "";
 }
@@ -42,8 +42,8 @@ function firstMeaningfulLabel(rows: readonly CanonicalRow[]): string | undefined
   return rows.find((row) => row.label !== undefined && nonEmpty(row.label))?.label;
 }
 
-function invalidStructure(detail: string): ModelSyncError {
-  return new ModelSyncError(`Antigravity Magpie 配置结构无效：${detail}`);
+function invalidStructure(detail: string) {
+  return diagnosticError("invalid_source_schema", { format: "antigravity-magpie", detail });
 }
 
 function validateSettingsRoot(settings: unknown): {
@@ -51,10 +51,10 @@ function validateSettingsRoot(settings: unknown): {
   customModels: Record<string, unknown>;
 } {
   if (!isRecord(settings)) {
-    throw invalidStructure("settings 必须是对象");
+    throw invalidStructure("settings must be an object");
   }
   if (settings.model !== undefined && typeof settings.model !== "string") {
-    throw invalidStructure("model 必须是字符串");
+    throw invalidStructure("model must be a string");
   }
   if (!isRecord(settings.customModelsConfig)) {
     throw invalidStructure("missing customModelsConfig");
@@ -77,28 +77,26 @@ function parseRelevantRows(customModels: Record<string, unknown>): CanonicalRow[
 
     const parsed = CustomModelRowSchema.safeParse(rawRow);
     if (!parsed.success) {
-      throw invalidStructure(
-        `entry ${index}: ${formatZodIssues(parsed.error.issues, "row")}`,
-      );
+      throw invalidStructure(`entry ${index}: ${formatZodIssues(parsed.error.issues, "row")}`);
     }
 
     const modelName = parsed.data.modelName;
     const thinkingLevel = parsed.data.thinkingLevel;
     if (!nonEmpty(modelName)) {
-      throw invalidStructure("modelName 必须是非空字符串");
+      throw invalidStructure("modelName must be a non-empty string");
     }
     if (thinkingLevel !== undefined && !nonEmpty(thinkingLevel)) {
-      throw invalidStructure("thinkingLevel 必须是非空字符串");
+      throw invalidStructure("thinkingLevel must be a non-empty string");
     }
     if (thinkingLevel === "default") {
-      throw invalidStructure("thinkingLevel 不能使用保留值 default");
+      throw invalidStructure("thinkingLevel cannot use reserved value 'default'");
     }
 
     const expectedAlias = thinkingLevel === undefined
       ? `${MAGPIE_PREFIX}${modelName}`
       : `${MAGPIE_PREFIX}${modelName}:${thinkingLevel}`;
     if (alias !== expectedAlias) {
-      throw invalidStructure("Magpie alias 与 modelName/thinkingLevel 不一致");
+      throw invalidStructure("Magpie alias does not match modelName/thinkingLevel");
     }
 
     rows.push({
@@ -130,7 +128,7 @@ function groupRows(rows: readonly CanonicalRow[]): Map<string, ModelRows> {
 
   for (const group of groups.values()) {
     if (group.baseRows.length === 0) {
-      throw invalidStructure("每个 Magpie 模型都必须有基础 alias row");
+      throw invalidStructure("each Magpie model must include a base alias row");
     }
   }
 
@@ -145,12 +143,15 @@ function selectedThinking(
 
   for (const [modelName, group] of groups) {
     const selected = group.allRows.find((row) => row.alias === model);
-    if (selected !== undefined) return { modelName, ...(selected.thinkingLevel !== undefined
-      ? { thinkingLevel: selected.thinkingLevel }
-      : {}) };
+    if (selected !== undefined) {
+      return {
+        modelName,
+        ...(selected.thinkingLevel !== undefined ? { thinkingLevel: selected.thinkingLevel } : {}),
+      };
+    }
   }
 
-  throw invalidStructure("model 指向的 Magpie alias 不存在");
+  throw invalidStructure("model references a missing Magpie alias");
 }
 
 function thinkingOptions(
@@ -161,7 +162,7 @@ function thinkingOptions(
   const available = group.presetRows.map((row) => row.thinkingLevel!);
   const levels = [
     ...EFFORT_ORDER.filter((level) => available.includes(level)),
-    ...available.filter((level) => !EFFORT_ORDER.includes(level)),
+    ...available.filter((level) => !(EFFORT_ORDER as readonly string[]).includes(level)),
   ];
   return [
     { id: "default", label: "Default", ...(defaultIsSelected ? { isDefault: true } : {}) },
@@ -179,7 +180,7 @@ export function parseAntigravityModels(settings: unknown): PaseoModel[] {
 
   const rows = parseRelevantRows(customModels);
   if (rows.length === 0) {
-    throw invalidStructure("没有 Magpie 模型 rows");
+    throw invalidStructure("no Magpie model rows found");
   }
 
   const groups = groupRows(rows);
@@ -205,14 +206,59 @@ export function antigravitySettingsPath(home: string): string {
 
 export async function readAntigravitySource(path: string): Promise<ModelSourceResult> {
   const json = await readSafeJsonFile(path);
-  if (!json.ok) return json;
+  if (!json.ok) return { ok: false, error: json.error };
 
   try {
     return { ok: true, models: parseAntigravityModels(json.data), sources: [path] };
   } catch (error) {
+    if (error instanceof Error && "diagnostic" in error) {
+      const base = (error as { diagnostic: Diagnostic }).diagnostic;
+      return { ok: false, error: diag(base.code, { ...base.params, path }) };
+    }
     return {
       ok: false,
-      error: `${path}：${error instanceof Error ? error.message : "结构无效"}`,
+      error: diag("invalid_source_schema", { format: "antigravity-magpie", path, detail: "invalid schema" }),
     };
   }
 }
+
+export const antigravityMagpieSourceAdapter: SourceFormatAdapter = {
+  descriptor: {
+    id: "antigravity-magpie",
+    extensions: [".json"],
+    hasDefaultPath: true,
+    supportsOverride: true,
+    placeholderPosix: "~/.gemini/antigravity-cli/magpie-settings.json",
+    placeholderWin32: "C:\\Users\\you\\.gemini\\antigravity-cli\\magpie-settings.json",
+  },
+  autoBindProviderIds: ["antigravity"],
+  locate({ home, platform, overridePath }) {
+    if (overridePath !== undefined) {
+      const path = validateAbsolutePath(overridePath, home, platform);
+      if (!path) {
+        return { origin: "unresolved", key: "antigravity-magpie:unresolved:path", error: diag("source_path_not_absolute") };
+      }
+      if (extname(path).toLowerCase() !== ".json") {
+        return {
+          origin: "unresolved",
+          key: `antigravity-magpie:unresolved:ext:${path}`,
+          error: diag("source_path_invalid_format", { format: "antigravity-magpie", expected: ".json" }),
+        };
+      }
+      return {
+        origin: "override",
+        key: JSON.stringify(["antigravity-magpie", "override", path]),
+        paths: async () => [path],
+        read: () => readAntigravitySource(path),
+      };
+    }
+
+    const defaultPath = antigravitySettingsPath(home);
+    return {
+      origin: "default",
+      key: JSON.stringify(["antigravity-magpie", "default", defaultPath]),
+      paths: async () => [defaultPath],
+      read: () => readAntigravitySource(defaultPath),
+    };
+  },
+};

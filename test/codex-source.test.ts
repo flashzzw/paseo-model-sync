@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { effortLabel, PaseoModelSchema } from "../shared/model";
+import { PaseoModelSchema } from "../shared/model";
+import { ModelSyncError } from "../server/errors";
+import { effortLabel } from "../server/sources/io";
 import {
   codexSourcePaths,
   parseCodexModels,
@@ -211,11 +213,23 @@ describe("parseCodexModels", () => {
     { models: [{ slug: "" }] },
     { models: [{ slug: "example", supported_reasoning_levels: [{ effort: 123 }] }] },
   ])("rejects malformed cache data with a clear error: %j", (value) => {
-    expect(() => parseCodexModels(value)).toThrow(/Codex 模型缓存结构无效：/);
+    try {
+      parseCodexModels(value);
+      expect.fail("expected throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ModelSyncError);
+      expect((error as ModelSyncError).diagnostic.code).toBe("invalid_source_schema");
+    }
   });
 
   it("identifies the path of an invalid field", () => {
-    expect(() => parseCodexModels({ models: [{}] })).toThrow(/models\.0\.slug/);
+    try {
+      parseCodexModels({ models: [{}] });
+      expect.fail("expected throw");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ModelSyncError);
+      expect((error as ModelSyncError).diagnostic.params?.detail).toContain("models.0.slug");
+    }
   });
 });
 
@@ -356,20 +370,22 @@ describe("readCodexSource", () => {
   });
 
   it.each([
-    ["missing", null, "ENOENT"],
-    ["invalid JSON", "not-json", "JSON 格式无效"],
-    ["invalid shape", JSON.stringify({ models: [{}] }), "models.0.slug"],
-  ])("reports a selected catalog failure without falling back to the cache: %s", async (_name, contents, reason) => {
+    ["missing", null, "file_missing", undefined],
+    ["invalid JSON", "not-json", "invalid_json", undefined],
+    ["invalid shape", JSON.stringify({ models: [{}] }), "invalid_source_schema", "models.0.slug"],
+  ])("reports a selected catalog failure without falling back to the cache: %s", async (_name, contents, code, detail) => {
     const home = await temporaryDirectory();
     const directory = await configDirectory(home, 'model_catalog_json = "magpie.json"\n');
     const catalogPath = join(directory, "magpie.json");
     if (contents !== null) await writeFile(catalogPath, contents);
 
     const result = await readCodexSource(home);
-    expect(result).toEqual({ ok: false, error: expect.stringContaining(catalogPath) });
+    expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain(reason);
-      expect(result.error).not.toContain(join(directory, "models_cache.json"));
+      expect(result.error.code).toBe(code);
+      expect(result.error.params?.path).toBe(catalogPath);
+      if (detail) expect(result.error.params?.detail).toContain(detail);
+      expect(JSON.stringify(result)).not.toContain(join(directory, "models_cache.json"));
     }
   });
 
@@ -379,20 +395,26 @@ describe("readCodexSource", () => {
 
     expect(await readCodexSource(home)).toEqual({
       ok: false,
-      error: `${join(directory, "config.toml")}：model_catalog_json 必须是字符串`,
+      error: {
+        code: "invalid_config_field",
+        params: { path: join(directory, "config.toml"), field: "model_catalog_json", expected: "string" },
+      },
     });
   });
 
   it.each([
-    ["model", "model = 42\n", "model 必须是字符串"],
-    ["reasoning effort", "model_reasoning_effort = false\n", "model_reasoning_effort 必须是字符串"],
-  ])("rejects a non-string %s instead of using the cache", async (_name, toml, reason) => {
+    ["model", "model = 42\n", "model"],
+    ["reasoning effort", "model_reasoning_effort = false\n", "model_reasoning_effort"],
+  ])("rejects a non-string %s instead of using the cache", async (_name, toml, field) => {
     const home = await temporaryDirectory();
     const directory = await configDirectory(home, toml);
 
     expect(await readCodexSource(home)).toEqual({
       ok: false,
-      error: `${join(directory, "config.toml")}：${reason}`,
+      error: {
+        code: "invalid_config_field",
+        params: { path: join(directory, "config.toml"), field, expected: "string" },
+      },
     });
   });
 
@@ -403,9 +425,9 @@ describe("readCodexSource", () => {
     const result = await readCodexSource(home);
     expect(result).toEqual({
       ok: false,
-      error: `${join(directory, "config.toml")}：TOML 格式无效`,
+      error: { code: "invalid_toml", params: { path: join(directory, "config.toml") } },
     });
-    if (!result.ok) expect(result.error).not.toContain("secret");
+    expect(JSON.stringify(result)).not.toContain("secret");
   });
 
   it("ignores the magpie.config.toml layer used only by an explicit CLI profile", async () => {
@@ -455,19 +477,23 @@ describe("readCodexSource", () => {
   });
 
   it.each([
-    ["codex-missing", "ENOENT"],
-    ["codex-invalid-json", "JSON 格式无效"],
-    ["codex-invalid-shape", "models.0.slug"],
-  ])("reports the cache filename on failure: %s", async (fixture, reason) => {
+    ["codex-missing", "file_missing", undefined],
+    ["codex-invalid-json", "invalid_json", undefined],
+    ["codex-invalid-shape", "invalid_source_schema", "models.0.slug"],
+  ])("reports the cache filename on failure: %s", async (fixture, code, detail) => {
     const home = join(fixtures, fixture);
     const result = await readCodexSource(home);
-    expect(result).toEqual({ ok: false, error: expect.stringContaining(join(home, ".codex/models_cache.json")) });
-    if (!result.ok) expect(result.error).toContain(reason);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe(code);
+      expect(result.error.params?.path).toBe(join(home, ".codex/models_cache.json"));
+      if (detail) expect(result.error.params?.detail).toContain(detail);
+    }
   });
 
   it("does not quote malformed file contents in JSON errors", async () => {
     const result = await readCodexSource(join(fixtures, "codex-invalid-json"));
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error).not.toContain("invalid-fixture-json");
+    expect(JSON.stringify(result)).not.toContain("invalid-fixture-json");
   });
 });

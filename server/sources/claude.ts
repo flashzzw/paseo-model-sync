@@ -1,7 +1,10 @@
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { z } from "zod";
-import { effortLabel, type ModelSourceResult, type PaseoModel, type PaseoThinkingOption } from "../../shared/model";
-import { formatZodIssues, readSafeJsonFile } from "../errors";
+import { diag } from "../../shared/diagnostics";
+import { formatZodIssues, type PaseoModel, type PaseoThinkingOption } from "../../shared/model";
+import { diagnosticError } from "../errors";
+import { effortLabel, readSafeJsonFile, validateAbsolutePath, type ModelSourceResult } from "./io";
+import { executableName, launchCommand, launchEnv, processEnv, type SourceFormatAdapter } from "./types";
 
 // Only model metadata is validated; credential fields never enter model entries or errors.
 const ClaudeSettingsSchema = z.object({
@@ -67,10 +70,20 @@ export function claudeThinkingOptions(
   }));
 }
 
+/** Include the route so tiers with the same label can be distinguished. */
+function describeClaudeModel(id: string, routed: string, description?: string): string | undefined {
+  if (id === routed) return description;
+  const routedNote = `→ ${routed}`;
+  return description?.trim() ? `${description} · ${routedNote}` : routedNote;
+}
+
 export function parseClaudeModels(settings: unknown): PaseoModel[] {
   const parsed = ClaudeSettingsSchema.safeParse(settings);
   if (!parsed.success) {
-    throw new Error(`Claude 配置结构无效：${formatZodIssues(parsed.error.issues, "settings")}`);
+    throw diagnosticError("invalid_source_schema", {
+      format: "claude-settings",
+      detail: formatZodIssues(parsed.error.issues, "settings"),
+    });
   }
 
   const { model, effortLevel, env, modelPicker } = parsed.data;
@@ -88,8 +101,8 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
   let defaultTier: (typeof candidates)[number] | undefined;
   if (replaceBuiltInOptions) {
     // Keep the explicit default ID and reuse the matching tier's picker metadata and position.
-    if (defaultModel && !candidates.some(c => c.model.trim() === defaultModel)) {
-      defaultTier = candidates.find(c => tierModel(c.model.trim()) === defaultModel);
+    if (defaultModel && !candidates.some((c) => c.model.trim() === defaultModel)) {
+      defaultTier = candidates.find((c) => tierModel(c.model.trim()) === defaultModel);
       if (!defaultTier) candidates.push({ model: defaultModel });
     }
   } else {
@@ -114,7 +127,10 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
     const description = describeClaudeModel(id, routed, candidate.description);
     const fixedEffort = /:(low|medium|high|xhigh|max)$/.exec(routed);
     const capabilityId = fixedEffort ? routed.slice(0, fixedEffort.index) : routed;
-    const thinkingOptions = claudeThinkingOptions(parseClaudeCapabilities(capabilities, capabilityId), fixedEffort?.[1] ?? effortLevel);
+    const thinkingOptions = claudeThinkingOptions(
+      parseClaudeCapabilities(capabilities, capabilityId),
+      fixedEffort?.[1] ?? effortLevel,
+    );
     // A later default takes the place of the first option for the same route.
     models.set(key, {
       id,
@@ -127,24 +143,94 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
   return [...models.values()];
 }
 
-/** Include the route so tiers with the same label can be distinguished. */
-function describeClaudeModel(id: string, routed: string, description?: string): string | undefined {
-  if (id === routed) return description;
-  const routedNote = `→ ${routed}`;
-  return description?.trim() ? `${description} · ${routedNote}` : routedNote;
-}
-
-export function readClaudeSource(configDir: string): Promise<ModelSourceResult> {
-  return readClaudeSettingsFile(join(configDir, "settings.json"));
-}
-
 export async function readClaudeSettingsFile(path: string): Promise<ModelSourceResult> {
   const json = await readSafeJsonFile(path);
-  if (!json.ok) return json;
+  if (!json.ok) return { ok: false, error: json.error };
 
   try {
     return { ok: true, models: parseClaudeModels(json.data), sources: [path] };
   } catch (error) {
-    return { ok: false, error: `${path}：${error instanceof Error ? error.message : "结构无效"}` };
+    if (error instanceof Error && "diagnostic" in error) {
+      const base = (error as { diagnostic: ReturnType<typeof diag> }).diagnostic;
+      return { ok: false, error: diag(base.code, { ...base.params, path }) };
+    }
+    return {
+      ok: false,
+      error: diag("invalid_source_schema", { format: "claude-settings", path, detail: "invalid schema" }),
+    };
   }
 }
+
+function hasClaudeSourceOverrideArgs(args: readonly string[]): boolean {
+  return args.some((arg) => /^--(settings|setting-sources)(=|$)/.test(arg));
+}
+
+export const claudeSourceAdapter: SourceFormatAdapter = {
+  descriptor: {
+    id: "claude-settings",
+    extensions: [".json"],
+    hasDefaultPath: true,
+    supportsOverride: true,
+    placeholderPosix: "~/.claude/settings.json",
+    placeholderWin32: "C:\\Users\\you\\.claude\\settings.json",
+  },
+  autoBindBaseProviders: ["claude"],
+  locate({ home, platform, env, chain, overridePath }) {
+    if (overridePath !== undefined) {
+      const path = validateAbsolutePath(overridePath, home, platform);
+      if (!path) {
+        return { origin: "unresolved", key: "claude-settings:unresolved:path", error: diag("source_path_not_absolute") };
+      }
+      if (extname(path).toLowerCase() !== ".json") {
+        return {
+          origin: "unresolved",
+          key: `claude-settings:unresolved:ext:${path}`,
+          error: diag("source_path_invalid_format", { format: "claude-settings", expected: ".json" }),
+        };
+      }
+      return {
+        origin: "override",
+        key: JSON.stringify(["claude-settings", "override", path]),
+        paths: async () => [path],
+        read: () => readClaudeSettingsFile(path),
+      };
+    }
+
+    const command = launchCommand(chain);
+    if (hasClaudeSourceOverrideArgs(command.argv.slice(1))) {
+      return {
+        origin: "unresolved",
+        key: "claude-settings:unresolved:args",
+        error: diag("source_args_override"),
+      };
+    }
+
+    const providerDir = launchEnv(chain, "CLAUDE_CONFIG_DIR", platform);
+    const configuredDir = providerDir ?? processEnv(env, "CLAUDE_CONFIG_DIR", platform);
+    if (providerDir === undefined && command.defined && executableName(command.argv) !== "claude") {
+      return {
+        origin: "unresolved",
+        key: "claude-settings:unresolved:command",
+        error: diag("source_custom_command", { variable: "CLAUDE_CONFIG_DIR" }),
+      };
+    }
+
+    const directory = configuredDir ? validateAbsolutePath(configuredDir, home, platform) : join(home, ".claude");
+    if (!directory) {
+      return {
+        origin: "unresolved",
+        key: "claude-settings:unresolved:env",
+        error: diag("source_env_not_absolute", { variable: "CLAUDE_CONFIG_DIR" }),
+      };
+    }
+
+    const origin = providerDir ? "provider" : configuredDir ? "daemon" : "default";
+    const filePath = join(directory, "settings.json");
+    return {
+      origin,
+      key: JSON.stringify(["claude-settings", origin, filePath]),
+      paths: async () => [filePath],
+      read: () => readClaudeSettingsFile(filePath),
+    };
+  },
+};

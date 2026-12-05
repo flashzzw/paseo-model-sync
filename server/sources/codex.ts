@@ -1,12 +1,20 @@
-import { readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { parse as parseToml, type TomlTable } from "smol-toml";
+import { dirname, extname, join, resolve } from "node:path";
+import type { TomlTable } from "smol-toml";
 import { z } from "zod";
-import { effortLabel, type ModelSourceResult, type PaseoModel } from "../../shared/model";
-import { formatZodIssues, fsErrorCode, isMissingFile, readSafeJsonFile } from "../errors";
+import { diag, type Diagnostic } from "../../shared/diagnostics";
+import { formatZodIssues, type PaseoModel } from "../../shared/model";
+import { diagnosticError } from "../errors";
+import {
+  effortLabel,
+  expandHome,
+  readSafeJsonFile,
+  readSafeTomlFile,
+  validateAbsolutePath,
+  type ModelSourceResult,
+} from "./io";
+import { executableName, launchCommand, launchEnv, processEnv, type SourceFormatAdapter } from "./types";
 
-// Codex serializes Rust `Option` fields as null, so an optional catalog field can be absent or
-// null. Both mean "unset" here.
+// Codex serializes Rust `Option` fields as null, so an optional catalog field can be absent or null.
 const optionalString = z.string().nullish().transform((value) => value ?? undefined);
 
 // Only the catalog fields are accepted into the result; unrelated cache metadata is ignored.
@@ -23,11 +31,6 @@ const CodexCacheSchema = z.object({
     visibility: optionalString,
   })),
 });
-
-function parseCodexConfig(toml: string): TomlTable {
-  const withoutBom = toml.startsWith("\uFEFF") ? toml.slice(1) : toml;
-  return parseToml(withoutBom);
-}
 
 /**
  * Drops the part of a description that repeats the display name. Magpie writes descriptions as the
@@ -52,7 +55,10 @@ export function parseCodexModels(
 ): PaseoModel[] {
   const parsed = CodexCacheSchema.safeParse(cache);
   if (!parsed.success) {
-    throw new Error(`Codex 模型缓存结构无效：${formatZodIssues(parsed.error.issues, "cache")}`);
+    throw diagnosticError("invalid_source_schema", {
+      format: "codex",
+      detail: formatZodIssues(parsed.error.issues, "cache"),
+    });
   }
 
   return parsed.data.models
@@ -79,11 +85,6 @@ export function parseCodexModels(
     });
 }
 
-/**
- * Normal Codex launches read config.toml. Modern named profiles live in
- * <name>.config.toml and are only selected through an explicit --profile, which
- * this source does not receive yet, so magpie.config.toml is deliberately ignored.
- */
 function codexPaths(home: string, configDir?: string, explicitConfig?: string) {
   const directory = configDir || process.env.CODEX_HOME || join(home, ".codex");
   return {
@@ -92,36 +93,9 @@ function codexPaths(home: string, configDir?: string, explicitConfig?: string) {
   };
 }
 
-function resolveCatalogPath(configPath: string, value: string, home: string): string | undefined {
+function resolveCatalogPath(configPath: string, value: string, home: string, platform: NodeJS.Platform): string | undefined {
   if (value === "") return undefined;
-  const expanded = value === "~"
-    ? home
-    : value.startsWith("~/") || (process.platform === "win32" && value.startsWith("~\\"))
-      ? join(home, value.slice(2))
-      : value;
-  return resolve(dirname(configPath), expanded);
-}
-
-type CodexConfig =
-  | { state: "missing" }
-  | { state: "valid"; table: TomlTable }
-  | { state: "error"; error: string };
-
-async function readCodexConfig(configPath: string): Promise<CodexConfig> {
-  let text: string;
-  try {
-    text = await readFile(configPath, "utf8");
-  } catch (error) {
-    return isMissingFile(error)
-      ? { state: "missing" }
-      : { state: "error", error: `${configPath}：无法读取（${fsErrorCode(error) ?? "读取失败"}）` };
-  }
-
-  try {
-    return { state: "valid", table: parseCodexConfig(text) };
-  } catch {
-    return { state: "error", error: `${configPath}：TOML 格式无效` };
-  }
+  return resolve(dirname(configPath), expandHome(value, home, platform));
 }
 
 type StringSetting =
@@ -143,33 +117,43 @@ interface EffectiveCodexSettings {
 
 type EffectiveSettingsResult =
   | { ok: true; settings: EffectiveCodexSettings }
-  | { ok: false; error: string };
+  | { ok: false; error: Diagnostic };
 
 function readEffectiveCodexSettings(
   table: TomlTable | undefined,
   configPath: string,
   home: string,
+  platform: NodeJS.Platform,
 ): EffectiveSettingsResult {
   const model = stringSetting(table, "model");
   if (model.state === "invalid") {
-    return { ok: false, error: `${configPath}：model 必须是字符串` };
+    return { ok: false, error: diag("invalid_config_field", { path: configPath, field: "model", expected: "string" }) };
   }
 
   const effort = stringSetting(table, "model_reasoning_effort");
   if (effort.state === "invalid") {
-    return { ok: false, error: `${configPath}：model_reasoning_effort 必须是字符串` };
+    return {
+      ok: false,
+      error: diag("invalid_config_field", { path: configPath, field: "model_reasoning_effort", expected: "string" }),
+    };
   }
 
   const catalog = stringSetting(table, "model_catalog_json");
   if (catalog.state === "invalid") {
-    return { ok: false, error: `${configPath}：model_catalog_json 必须是字符串` };
+    return {
+      ok: false,
+      error: diag("invalid_config_field", { path: configPath, field: "model_catalog_json", expected: "string" }),
+    };
   }
 
   let catalogPath: string | undefined;
   if (catalog.state === "valid") {
-    catalogPath = resolveCatalogPath(configPath, catalog.value, home);
+    catalogPath = resolveCatalogPath(configPath, catalog.value, home, platform);
     if (catalogPath === undefined) {
-      return { ok: false, error: `${configPath}：model_catalog_json 不能为空` };
+      return {
+        ok: false,
+        error: diag("invalid_config_field", { path: configPath, field: "model_catalog_json", expected: "non-empty" }),
+      };
     }
   }
 
@@ -187,32 +171,45 @@ function readEffectiveCodexSettings(
  * Paths for a runtime watcher. A valid catalog setting takes precedence over the legacy cache.
  * Invalid config is represented by watching config.toml itself so a repair triggers a re-read.
  */
-export async function codexSourcePaths(home: string, configDir?: string, explicitConfig?: string): Promise<string[]> {
+export async function codexSourcePaths(
+  home: string,
+  configDir?: string,
+  explicitConfig?: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string[]> {
   const { cachePath, configPath } = codexPaths(home, configDir, explicitConfig);
-  const config = await readCodexConfig(configPath);
-  if (config.state === "error") return [configPath];
-  if (config.state === "missing") return explicitConfig ? [configPath] : [configPath, cachePath];
+  const config = await readSafeTomlFile(configPath);
+  if (!config.ok) {
+    return config.missing && !explicitConfig ? [configPath, cachePath] : [configPath];
+  }
 
-  const effective = readEffectiveCodexSettings(config.table, configPath, home);
+  const effective = readEffectiveCodexSettings(config.data, configPath, home, platform);
   if (!effective.ok) return [configPath];
   return [configPath, effective.settings.catalogPath ?? cachePath];
 }
 
-export async function readCodexSource(home: string, configDir?: string, explicitConfig?: string): Promise<ModelSourceResult> {
+export async function readCodexSource(
+  home: string,
+  configDir?: string,
+  explicitConfig?: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<ModelSourceResult> {
   const { cachePath, configPath } = codexPaths(home, configDir, explicitConfig);
-  const config = await readCodexConfig(configPath);
-  if (config.state === "error") return { ok: false, error: config.error };
-  if (config.state === "missing" && explicitConfig) return { ok: false, error: `${configPath}：文件不存在` };
+  const config = await readSafeTomlFile(configPath);
+  if (!config.ok) {
+    if (!config.missing || explicitConfig) return { ok: false, error: config.error };
+  }
 
   const effective = readEffectiveCodexSettings(
-    config.state === "valid" ? config.table : undefined,
+    config.ok ? config.data : undefined,
     configPath,
     home,
+    platform,
   );
   if (!effective.ok) return effective;
 
   const catalogPath = effective.settings.catalogPath ?? cachePath;
-  const sources = config.state === "valid" ? [catalogPath, configPath] : [catalogPath];
+  const sources = config.ok ? [catalogPath, configPath] : [catalogPath];
   return readCodexCatalog(catalogPath, sources, effective.settings);
 }
 
@@ -222,19 +219,106 @@ export async function readCodexCatalog(
   settings: EffectiveCodexSettings = {},
 ): Promise<ModelSourceResult> {
   const json = await readSafeJsonFile(catalogPath);
-  if (!json.ok) return json;
+  if (!json.ok) return { ok: false, error: json.error };
 
   try {
     return {
       ok: true,
-      models: parseCodexModels(
-        json.data,
-        settings.model,
-        settings.modelReasoningEffort,
-      ),
+      models: parseCodexModels(json.data, settings.model, settings.modelReasoningEffort),
       sources,
     };
   } catch (error) {
-    return { ok: false, error: `${catalogPath}：${error instanceof Error ? error.message : "结构无效"}` };
+    if (error instanceof Error && "diagnostic" in error) {
+      const base = (error as { diagnostic: Diagnostic }).diagnostic;
+      return { ok: false, error: diag(base.code, { ...base.params, path: catalogPath }) };
+    }
+    return {
+      ok: false,
+      error: diag("invalid_source_schema", { format: "codex", path: catalogPath, detail: "invalid schema" }),
+    };
   }
 }
+
+function hasCodexSourceOverrideArgs(args: readonly string[]): boolean {
+  return args.some((arg, i) => {
+    if (/^--profile(=|$)|^-p/.test(arg)) return true;
+    const override = arg === "-c" || arg === "--config"
+      ? args[i + 1]
+      : /^(?:-c|--config=)(.*)$/.exec(arg)?.[1];
+    return override !== undefined && /^\s*(model_catalog_json|model|model_reasoning_effort)\s*=/.test(override);
+  });
+}
+
+export const codexSourceAdapter: SourceFormatAdapter = {
+  descriptor: {
+    id: "codex",
+    extensions: [".toml", ".json"],
+    hasDefaultPath: true,
+    supportsOverride: true,
+    placeholderPosix: "~/.codex/config.toml",
+    placeholderWin32: "C:\\Users\\you\\.codex\\config.toml",
+  },
+  autoBindBaseProviders: ["codex"],
+  locate({ home, platform, env, chain, overridePath }) {
+    if (overridePath !== undefined) {
+      const path = validateAbsolutePath(overridePath, home, platform);
+      if (!path) {
+        return { origin: "unresolved", key: "codex:unresolved:path", error: diag("source_path_not_absolute") };
+      }
+      const ext = extname(path).toLowerCase();
+      if (ext === ".toml") {
+        return {
+          origin: "override",
+          key: JSON.stringify(["codex", "override-toml", path]),
+          paths: () => codexSourcePaths(home, dirname(path), path, platform),
+          read: () => readCodexSource(home, dirname(path), path, platform),
+        };
+      }
+      if (ext === ".json") {
+        return {
+          origin: "override",
+          key: JSON.stringify(["codex", "override-json", path]),
+          paths: async () => [path],
+          read: () => readCodexCatalog(path),
+        };
+      }
+      return {
+        origin: "unresolved",
+        key: `codex:unresolved:ext:${path}`,
+        error: diag("source_path_invalid_format", { format: "codex", expected: ".toml / .json" }),
+      };
+    }
+
+    const command = launchCommand(chain);
+    if (hasCodexSourceOverrideArgs(command.argv.slice(1))) {
+      return { origin: "unresolved", key: "codex:unresolved:args", error: diag("source_args_override") };
+    }
+
+    const providerDir = launchEnv(chain, "CODEX_HOME", platform);
+    const configuredDir = providerDir ?? processEnv(env, "CODEX_HOME", platform);
+    if (providerDir === undefined && command.defined && executableName(command.argv) !== "codex") {
+      return {
+        origin: "unresolved",
+        key: "codex:unresolved:command",
+        error: diag("source_custom_command", { variable: "CODEX_HOME" }),
+      };
+    }
+
+    const directory = configuredDir ? validateAbsolutePath(configuredDir, home, platform) : join(home, ".codex");
+    if (!directory) {
+      return {
+        origin: "unresolved",
+        key: "codex:unresolved:env",
+        error: diag("source_env_not_absolute", { variable: "CODEX_HOME" }),
+      };
+    }
+
+    const origin = providerDir ? "provider" : configuredDir ? "daemon" : "default";
+    return {
+      origin,
+      key: JSON.stringify(["codex", origin, directory]),
+      paths: () => codexSourcePaths(home, directory, undefined, platform),
+      read: () => readCodexSource(home, directory, undefined, platform),
+    };
+  },
+};

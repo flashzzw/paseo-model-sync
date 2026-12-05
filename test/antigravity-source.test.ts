@@ -184,14 +184,19 @@ describe("parseAntigravityModels", () => {
     ["unmatched selected Magpie alias", settings({ "magpie/model": { modelName: "model" } }, "magpie/model:high")],
     ["wrong top-level model type", { ...settings({ "magpie/model": { modelName: "model" } }), model: 42 }],
   ])("fails closed for %s", (_name, value) => {
-    expect(() => parseAntigravityModels(value)).toThrow(/Antigravity Magpie 配置结构无效/);
+    expect(() => parseAntigravityModels(value)).toThrow(/invalid_source_schema/);
   });
 
   it("does not include private row values in validation errors", () => {
     const privateValue = "{{SECRET_antigravity_private_value}}";
-    expect(() => parseAntigravityModels(settings({
-      [`magpie/${privateValue}`]: { modelName: privateValue, label: 42 },
-    }))).toThrowError(expect.not.stringContaining(privateValue));
+    try {
+      parseAntigravityModels(settings({
+        [`magpie/${privateValue}`]: { modelName: privateValue, label: 42 },
+      }));
+      expect.fail("expected throw");
+    } catch (error) {
+      expect(JSON.stringify(error)).not.toContain(privateValue);
+    }
   });
 });
 
@@ -225,7 +230,7 @@ describe("readAntigravitySource", () => {
 
     expect(await readAntigravitySource(path)).toEqual({
       ok: false,
-      error: `${path}：无法读取（ENOENT）`,
+      error: { code: "file_missing", params: { path } },
     });
   });
 
@@ -234,7 +239,7 @@ describe("readAntigravitySource", () => {
     const path = await sourceFile(`{ invalid: "${privateValue}"`);
     const result = await readAntigravitySource(path);
 
-    expect(result).toEqual({ ok: false, error: `${path}：JSON 格式无效` });
+    expect(result).toEqual({ ok: false, error: { code: "invalid_json", params: { path } } });
     expect(JSON.stringify(result)).not.toContain(privateValue);
   });
 
@@ -247,9 +252,9 @@ describe("readAntigravitySource", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain(path);
-      expect(result.error).toContain("Antigravity Magpie 配置结构无效");
-      expect(result.error).not.toContain(privateValue);
+      expect(result.error.code).toBe("invalid_source_schema");
+      expect(result.error.params?.path).toBe(path);
+      expect(JSON.stringify(result)).not.toContain(privateValue);
     }
   });
 });

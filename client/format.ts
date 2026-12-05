@@ -1,4 +1,5 @@
-import { diffCounts, MODEL_DIFF_FIELDS, type ModelDiffField } from "../shared/model";
+import { diag, type Diagnostic } from "../shared/diagnostics";
+import { hasPreviewChanges } from "../shared/model";
 import type {
   PreviewOutput,
   PreviewProviderResult,
@@ -6,8 +7,7 @@ import type {
   SyncOutput,
   SyncProviderResult,
 } from "../shared/rpc";
-
-export { diffCounts };
+import { formatDiagnostic, isDiagnosticCode, type TranslateFn } from "./diagnostics";
 
 export type StatusTone = "success" | "warning" | "danger" | "accent" | "muted";
 
@@ -42,15 +42,10 @@ export function describeProviderOutcome(entry: ProviderOperationEntry): {
   if (entry.result.status === "skipped") {
     return { key: "outcomeSkipped", tone: "muted", isPreview, hasChanges: false };
   }
-  const hasChanges =
-    entry.result.added.length > 0 ||
-    entry.result.changed.length > 0 ||
-    entry.result.removed.length > 0 ||
-    Boolean(entry.result.reordered) ||
-    Boolean(entry.result.clearsAdditionalModels);
 
+  const changed = hasPreviewChanges(entry.result);
   if (isPreview) {
-    return hasChanges
+    return changed
       ? { key: "outcomePreview", tone: "accent", isPreview: true, hasChanges: true }
       : { key: "outcomeUpToDate", tone: "success", isPreview: true, hasChanges: false };
   }
@@ -66,12 +61,8 @@ export type ResultChangeNotice =
   | "reorderedPreview"
   | "reorderedApplied";
 
-/**
- * Keeps optional change details from older daemon payloads behind nullish checks.
- * Preview results describe future writes, while applied results describe completed writes.
- */
 export function resultChangeNotices(
-  result: object & { reordered?: boolean; clearsAdditionalModels?: boolean },
+  result: { reordered?: boolean; clearsAdditionalModels?: boolean },
   preview: boolean,
 ): ResultChangeNotice[] {
   const notices: ResultChangeNotice[] = [];
@@ -84,8 +75,27 @@ export function resultChangeNotices(
   return notices;
 }
 
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export function errorMessage(error: unknown, t?: TranslateFn): string {
+  if (t && error && typeof error === "object" && "diagnostic" in error) {
+    const candidate = (error as { diagnostic?: unknown }).diagnostic;
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      "code" in candidate &&
+      typeof (candidate as { code?: unknown }).code === "string" &&
+      isDiagnosticCode((candidate as { code: string }).code)
+    ) {
+      return formatDiagnostic(candidate as Diagnostic, t);
+    }
+  }
+  const raw = error instanceof Error ? error.message : String(error);
+  if (t) {
+    const trimmed = raw.trim();
+    if (isDiagnosticCode(trimmed)) {
+      return formatDiagnostic(diag(trimmed), t);
+    }
+  }
+  return raw;
 }
 
 /** Compact locale-aware timestamp: HH:mm:ss for today, MM/DD HH:mm for earlier days. */
@@ -139,13 +149,12 @@ export function phaseTone(phase: RuntimePhase, enabled: boolean): StatusTone {
   }
 }
 
-export function isModelDiffField(field: string): field is ModelDiffField {
-  return (MODEL_DIFF_FIELDS as readonly string[]).includes(field);
-}
-
 export function summarizeOperationToast(
   operation: OperationResult,
-): { variant: "success" | "info" | "warning"; key: "previewCompleted" | "syncWritten" | "syncUpToDate" | "operationPartialError" } {
+): {
+  variant: "success" | "info" | "warning";
+  key: "previewCompleted" | "syncWritten" | "syncUpToDate" | "operationPartialError";
+} {
   const hasError = operation.data.results.some((item) => item.status === "error");
   if (hasError) {
     return { variant: "warning", key: "operationPartialError" };

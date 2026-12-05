@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { isMissingFile } from "./errors";
+import { diagnosticError, isMissingFile } from "./errors";
 
 const WATCH_REATTACH_INTERVAL_MS = 30_000;
 
@@ -18,7 +18,7 @@ export async function sourceStamp(paths: string[]): Promise<string> {
       return [info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String);
     } catch (error) {
       if (isMissingFile(error)) return "missing";
-      throw new Error("无法检查模型源文件状态");
+      throw diagnosticError("file_stat_failed", { path });
     }
   })));
 }

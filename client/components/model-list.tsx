@@ -1,30 +1,33 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useTranslation } from "@getpaseo/plugin/client";
-import { copyText, Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { PaseoModel } from "../../shared/model";
-import type { PreviewModel } from "../../shared/rpc";
+import {
+  hasPreviewChanges,
+  type ModelDiffField,
+  type PaseoModel,
+  type PreviewModel,
+} from "../../shared/model";
 import { filterModels, type ProviderCatalogState } from "../catalog";
+import { formatDiagnostic, type TranslateFn } from "../diagnostics";
 import {
   describeProviderOutcome,
-  diffCounts,
   formatTimestamp,
-  isModelDiffField,
   resultChangeNotices,
   type ProviderOperationEntry,
   type StatusTone,
 } from "../format";
 import { messages } from "../messages";
+import { filterDiffModels, type DiffFilterKind } from "../workspace-state";
 import {
   ActionButton,
-  AlertBox,
+  Badge,
+  Callout,
   DiffChips,
   EmptyPanel,
-  MiniTag,
   MONOSPACE_FONT,
-  NoticeBox,
-  StatusBadge,
+  SearchField,
   toneColor,
 } from "./ui";
 
@@ -37,13 +40,7 @@ const CHANGE_TONE: Record<PreviewModel["change"], StatusTone> = {
   removed: "danger",
 };
 
-function CopyIdButton({
-  modelId,
-  theme,
-}: {
-  modelId: string;
-  theme: PluginTheme;
-}) {
+function CopyIdButton({ modelId, theme }: { modelId: string; theme: PluginTheme }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
   const [copied, setCopied] = useState(false);
@@ -96,7 +93,7 @@ export function ModelItemRow({
 }: {
   model: PaseoModel;
   change?: PreviewModel["change"];
-  fields?: readonly string[];
+  fields?: readonly ModelDiffField[];
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
@@ -128,13 +125,13 @@ export function ModelItemRow({
           >
             {model.label}
           </Text>
-          {isDefault ? (
-            <MiniTag label={t("catalog.defaultBadge")} tone="accent" theme={theme} />
-          ) : null}
+          {isDefault ? <Badge label={t("catalog.defaultBadge")} tone="accent" theme={theme} /> : null}
           {change && change !== "unchanged" ? (
-            <StatusBadge
+            <Badge
               label={t(`diff.${change}`)}
               tone={CHANGE_TONE[change]}
+              size="md"
+              pill
               theme={theme}
             />
           ) : null}
@@ -177,9 +174,7 @@ export function ModelItemRow({
             }}
           >
             {t("results.changedFields", {
-              fields: changedFields
-                .map((field) => (isModelDiffField(field) ? t(`fields.${field}`) : field))
-                .join(" / "),
+              fields: changedFields.map((field) => t(`fields.${field}`)).join(" / "),
             })}
           </Text>
         ) : null}
@@ -187,7 +182,7 @@ export function ModelItemRow({
         {thinkingOptions.length > 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5, paddingTop: 2 }}>
             {thinkingOptions.map((option) => (
-              <MiniTag
+              <Badge
                 key={option.id}
                 label={
                   option.isDefault
@@ -234,21 +229,78 @@ function ModelListBox({
   );
 }
 
-function ConfigJsonModal({
-  open,
-  onOpenChange,
-  catalog,
-  providerName,
+function SegmentedPill({
+  label,
+  active,
+  onPress,
   theme,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  label: string;
+  active: boolean;
+  onPress: () => void;
+  theme: PluginTheme;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: active ? theme.colors.border : "transparent",
+        backgroundColor: active ? theme.colors.surface1 : "transparent",
+        opacity: pressed ? 0.75 : 1,
+      })}
+    >
+      <Text
+        style={{
+          color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
+          fontSize: 12,
+          fontWeight: active ? "600" : "500",
+          lineHeight: 16,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+export function CurrentCatalogView({
+  catalog,
+  syncable,
+  loading,
+  error,
+  onRetry,
+  canPreview,
+  previewPending,
+  onPreview,
+  theme,
+}: {
   catalog: ProviderCatalogState;
-  providerName: string;
+  syncable: boolean;
+  loading: boolean;
+  error?: string;
+  onRetry: () => void;
+  canPreview: boolean;
+  previewPending: boolean;
+  onPreview: () => void;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
+  const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useState<"list" | "json">("list");
+
+  const effectiveCount = catalog.effectiveModels.length;
+  const showSearch = viewMode === "list" && effectiveCount > SEARCH_THRESHOLD;
+  const filteredEffective = useMemo(
+    () => (showSearch ? filterModels(catalog.effectiveModels, search) : catalog.effectiveModels),
+    [catalog.effectiveModels, search, showSearch],
+  );
 
   function handleCopyJson() {
     void copyText(catalog.rawConfigJson)
@@ -259,106 +311,6 @@ function ConfigJsonModal({
         toast.error(t("catalog.copyFailed"));
       });
   }
-
-  return (
-    <Modal
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t("catalog.jsonModalTitle", { provider: providerName })}
-    >
-      <Modal.Content>
-        <View style={{ gap: 12 }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              flexWrap: "wrap",
-            }}
-          >
-            <Text
-              selectable
-              style={{
-                color: theme.colors.foregroundMuted,
-                fontSize: 12,
-                lineHeight: 16,
-                ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
-              }}
-            >
-              {t("catalog.jsonModalTarget", { provider: catalog.provider })}
-            </Text>
-            <ActionButton
-              icon="copy"
-              label={t("catalog.copyJson")}
-              variant="secondary"
-              onPress={handleCopyJson}
-              theme={theme}
-            />
-          </View>
-
-          <View
-            style={{
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              backgroundColor: theme.colors.surface2,
-              padding: 12,
-            }}
-          >
-            <Text
-              selectable
-              style={{
-                color: theme.colors.foreground,
-                fontSize: 12,
-                lineHeight: 18,
-                ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
-              }}
-            >
-              {catalog.rawConfigJson}
-            </Text>
-          </View>
-        </View>
-      </Modal.Content>
-    </Modal>
-  );
-}
-
-export function CurrentCatalogView({
-  catalog,
-  providerName,
-  loading,
-  error,
-  onRetry,
-  canPreview,
-  previewPending,
-  onPreview,
-  theme,
-}: {
-  catalog: ProviderCatalogState;
-  providerName: string;
-  loading: boolean;
-  error?: string;
-  onRetry: () => void;
-  canPreview: boolean;
-  previewPending: boolean;
-  onPreview: () => void;
-  theme: PluginTheme;
-}) {
-  const { t } = useTranslation(messages);
-  const [search, setSearch] = useState("");
-  const [jsonOpen, setJsonOpen] = useState(false);
-
-  const totalModels = catalog.primaryModels.length + catalog.additionalModels.length;
-  const showSearch = totalModels > SEARCH_THRESHOLD;
-  const filteredPrimary = useMemo(
-    () => (showSearch ? filterModels(catalog.primaryModels, search) : catalog.primaryModels),
-    [catalog.primaryModels, search, showSearch],
-  );
-  const filteredAdditional = useMemo(
-    () => (showSearch ? filterModels(catalog.additionalModels, search) : catalog.additionalModels),
-    [catalog.additionalModels, search, showSearch],
-  );
 
   if (loading) {
     return (
@@ -372,18 +324,12 @@ export function CurrentCatalogView({
 
   if (error) {
     return (
-      <View style={{ gap: 10 }}>
-        <AlertBox tone="danger" message={t("catalog.loadError", { error })} theme={theme} />
-        <View style={{ flexDirection: "row" }}>
-          <ActionButton
-            icon="refresh-cw"
-            label={t("overview.retry")}
-            variant="secondary"
-            onPress={onRetry}
-            theme={theme}
-          />
-        </View>
-      </View>
+      <Callout
+        tone="danger"
+        message={t("catalog.loadError", { error })}
+        action={{ label: t("overview.retry"), icon: "refresh-cw", onPress: onRetry }}
+        theme={theme}
+      />
     );
   }
 
@@ -408,10 +354,10 @@ export function CurrentCatalogView({
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
-          <StatusBadge label={sourceBadge.label} tone={sourceBadge.tone} theme={theme} />
-          {totalModels > 0 ? (
+          <Badge label={sourceBadge.label} tone={sourceBadge.tone} size="md" pill theme={theme} />
+          {effectiveCount > 0 ? (
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
-              {t("catalog.modelCount", { count: totalModels })}
+              {t("catalog.modelCount", { count: effectiveCount })}
             </Text>
           ) : null}
           {catalog.defaultModel ? (
@@ -424,21 +370,34 @@ export function CurrentCatalogView({
           ) : null}
         </View>
 
-        <ActionButton
-          icon="code"
-          label={t("catalog.viewJson")}
-          variant="ghost"
-          onPress={() => setJsonOpen(true)}
-          theme={theme}
-        />
+        <View
+          style={{
+            flexDirection: "row",
+            padding: 2,
+            gap: 2,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <SegmentedPill
+            label={t("catalog.viewList")}
+            active={viewMode === "list"}
+            onPress={() => setViewMode("list")}
+            theme={theme}
+          />
+          <SegmentedPill
+            label={t("catalog.viewJson")}
+            active={viewMode === "json"}
+            onPress={() => setViewMode("json")}
+            theme={theme}
+          />
+        </View>
       </View>
 
-      {catalog.providerDisabledInPaseo ? (
-        <NoticeBox message={t("catalog.providerDisabledNotice")} tone="warning" theme={theme} />
-      ) : null}
-
       {catalog.configured.state === "invalid" ? (
-        <AlertBox
+        <Callout
           tone="danger"
           message={t("catalog.invalidModelsError", { error: catalog.configured.error })}
           theme={theme}
@@ -446,106 +405,124 @@ export function CurrentCatalogView({
       ) : null}
 
       {catalog.additional.state === "invalid" ? (
-        <AlertBox
+        <Callout
           tone="danger"
           message={t("catalog.invalidAdditionalError", { error: catalog.additional.error })}
           theme={theme}
         />
       ) : null}
 
-      {catalog.sourceKind === "discovered" ? (
-        <NoticeBox
-          message={
-            catalog.hasExplicitEmptyModels
-              ? t("catalog.explicitEmptyNotice")
-              : t("catalog.unsetNotice")
-          }
-          theme={theme}
-        />
-      ) : null}
-
-      {showSearch ? (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingHorizontal: 10,
-            minHeight: 36,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface0,
-          }}
-        >
-          <Icon name="search" size={14} color={theme.colors.foregroundMuted} />
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder={t("catalog.searchPlaceholder")}
-            placeholderTextColor={theme.colors.foregroundMuted}
+      {viewMode === "json" ? (
+        <View style={{ gap: 8 }}>
+          <View
             style={{
-              flex: 1,
-              color: theme.colors.foreground,
-              fontSize: 13,
-              paddingVertical: 6,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
             }}
-          />
-          {search.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("catalog.clearSearch")}
-              onPress={() => setSearch("")}
-              style={{ padding: 4 }}
-            >
-              <Icon name="x" size={14} color={theme.colors.foregroundMuted} />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-
-      {catalog.sourceKind === "empty" && catalog.additionalModels.length === 0 ? (
-        <EmptyPanel
-          icon="layers"
-          title={t("catalog.emptyTitle")}
-          hint={
-            catalog.hasExplicitEmptyModels
-              ? t("catalog.explicitEmptyNotice")
-              : t("catalog.emptyHint")
-          }
-          action={
-            canPreview
-              ? {
-                  label: previewPending ? t("overview.previewing") : t("catalog.runPreviewAction"),
-                  icon: "eye",
-                  busy: previewPending,
-                  disabled: previewPending,
-                  onPress: onPreview,
-                }
-              : undefined
-          }
-          theme={theme}
-        />
-      ) : null}
-
-      {catalog.primaryModels.length > 0 ? (
-        <View style={{ gap: 6 }}>
-          {catalog.sourceKind === "discovered" ? (
+          >
             <Text
+              selectable
               style={{
                 color: theme.colors.foregroundMuted,
                 fontSize: 12,
-                fontWeight: "600",
                 lineHeight: 16,
+                ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
               }}
             >
-              {t("catalog.discoveredHeader", { count: catalog.primaryModels.length })}
+              {t("catalog.jsonTarget", { provider: catalog.provider })}
             </Text>
+            <ActionButton
+              icon="copy"
+              label={t("catalog.copyJson")}
+              variant="secondary"
+              compact
+              onPress={handleCopyJson}
+              theme={theme}
+            />
+          </View>
+          <View
+            style={{
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface2,
+              padding: 12,
+            }}
+          >
+            <Text
+              selectable
+              style={{
+                color: theme.colors.foreground,
+                fontSize: 12,
+                lineHeight: 18,
+                ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
+              }}
+            >
+              {catalog.rawConfigJson}
+            </Text>
+          </View>
+        </View>
+      ) : (
+        <>
+          {catalog.sourceKind === "discovered" ? (
+            <Callout
+              message={
+                catalog.hasExplicitEmptyModels
+                  ? t("catalog.explicitEmptyNotice")
+                  : t("catalog.unsetNotice")
+              }
+              theme={theme}
+            />
           ) : null}
 
-          {filteredPrimary.length > 0 ? (
-            <ModelListBox models={filteredPrimary} theme={theme} />
-          ) : search.trim().length > 0 && filteredAdditional.length === 0 ? (
+          {catalog.hasAdditionalOverlay ? (
+            <Callout
+              tone="warning"
+              title={t("catalog.additionalHeader", { count: catalog.additionalModels.length })}
+              message={t("catalog.additionalHint")}
+              theme={theme}
+            />
+          ) : null}
+
+          {showSearch ? (
+            <SearchField
+              value={search}
+              onChangeText={setSearch}
+              placeholder={t("catalog.searchPlaceholder")}
+              clearLabel={t("catalog.clearSearch")}
+              theme={theme}
+            />
+          ) : null}
+
+          {effectiveCount === 0 ? (
+            <EmptyPanel
+              icon="layers"
+              title={t("catalog.emptyTitle")}
+              hint={
+                !syncable
+                  ? t("catalog.emptyCatalogOnlyHint")
+                  : catalog.hasExplicitEmptyModels
+                    ? t("catalog.explicitEmptyNotice")
+                    : t("catalog.emptyHint")
+              }
+              action={
+                canPreview
+                  ? {
+                      label: previewPending ? t("overview.previewing") : t("catalog.runPreviewAction"),
+                      icon: "eye",
+                      busy: previewPending,
+                      disabled: previewPending,
+                      onPress: onPreview,
+                    }
+                  : undefined
+              }
+              theme={theme}
+            />
+          ) : filteredEffective.length > 0 ? (
+            <ModelListBox models={filteredEffective} theme={theme} />
+          ) : (
             <View
               style={{
                 paddingVertical: 16,
@@ -561,67 +538,64 @@ export function CurrentCatalogView({
                 {t("catalog.searchNoMatches", { query: search.trim() })}
               </Text>
             </View>
-          ) : null}
-        </View>
-      ) : null}
-
-      {catalog.additionalModels.length > 0 &&
-      (filteredAdditional.length > 0 || search.trim().length === 0) ? (
-        <View style={{ gap: 6, paddingTop: 2 }}>
-          <Text
-            style={{
-              color: theme.colors.foregroundMuted,
-              fontSize: 12,
-              fontWeight: "600",
-              lineHeight: 16,
-            }}
-          >
-            {t("catalog.additionalHeader", { count: catalog.additionalModels.length })}
-          </Text>
-          <NoticeBox message={t("catalog.additionalHint")} tone="warning" theme={theme} />
-          <ModelListBox models={filteredAdditional} theme={theme} />
-        </View>
-      ) : null}
-
-      <ConfigJsonModal
-        open={jsonOpen}
-        onOpenChange={setJsonOpen}
-        catalog={catalog}
-        providerName={providerName}
-        theme={theme}
-      />
+          )}
+        </>
+      )}
     </View>
   );
 }
 
 export function DiffResultView({
   entry,
+  syncable,
   enabled,
   canPreview,
+  canApply,
   previewPending,
+  syncPending,
   locale,
   onPreview,
+  onApply,
   theme,
 }: {
   entry?: ProviderOperationEntry;
+  syncable: boolean;
   enabled: boolean;
   canPreview: boolean;
+  canApply: boolean;
   previewPending: boolean;
+  syncPending: boolean;
   locale: string;
   onPreview: () => void;
+  onApply: () => void;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
-  const [expanded, setExpanded] = useState(false);
+  const translate = t as TranslateFn;
+  const [search, setSearch] = useState("");
+  const [filterKind, setFilterKind] = useState<DiffFilterKind>("all");
+  const [showUnchanged, setShowUnchanged] = useState(false);
+
+  const okModels = entry?.result.status === "ok" ? entry.result.models : undefined;
+  const visible = useMemo(
+    () => (okModels ? filterDiffModels(okModels, search, filterKind, showUnchanged) : []),
+    [okModels, search, filterKind, showUnchanged],
+  );
 
   if (!entry) {
     return (
       <EmptyPanel
         icon="eye"
         title={t("catalog.noPreviewTitle")}
-        hint={enabled ? t("catalog.noPreviewHint") : t("catalog.noPreviewDisabledHint")}
+        hint={
+          !syncable
+            ? t("catalog.noPreviewCatalogOnlyHint")
+            : enabled
+              ? t("catalog.noPreviewHint")
+              : t("catalog.noPreviewDisabledHint")
+        }
         action={
-          enabled
+          syncable && enabled
             ? {
                 label: previewPending ? t("overview.previewing") : t("catalog.runPreviewAction"),
                 icon: "eye",
@@ -644,27 +618,33 @@ export function DiffResultView({
     return (
       <View style={{ gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <StatusBadge label={t(`results.${outcome.key}`)} tone={outcome.tone} theme={theme} />
+          <Badge label={t(`results.${outcome.key}`)} tone={outcome.tone} size="md" pill theme={theme} />
           {timestamp ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              {timestamp}
-            </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{timestamp}</Text>
           ) : null}
         </View>
         {result.status === "error" ? (
-          <AlertBox tone="danger" message={result.error} theme={theme} />
+          <Callout tone="danger" message={formatDiagnostic(result.error, translate)} theme={theme} />
         ) : (
-          <NoticeBox message={result.reason} theme={theme} />
+          <Callout message={formatDiagnostic(result.reason, translate)} theme={theme} />
         )}
       </View>
     );
   }
 
-  const counts = diffCounts(result);
+  const { counts } = result;
+  const hasChanges = hasPreviewChanges(result);
   const changeNotices = resultChangeNotices(result, outcome.isPreview);
-  const changedOrRemoved = result.models.filter((item) => item.change !== "unchanged");
-  const unchangedCount = result.models.length - changedOrRemoved.length;
-  const visible = expanded ? result.models : changedOrRemoved;
+  const totalModels = result.models.length;
+  const showSearch = totalModels > SEARCH_THRESHOLD;
+
+  const filterPills: { kind: DiffFilterKind; label: string }[] = [
+    { kind: "all", label: t("results.filterAll", { count: totalModels }) },
+    ...(counts.added > 0 ? [{ kind: "added" as const, label: t("results.filterAdded", { count: counts.added }) }] : []),
+    ...(counts.changed > 0 ? [{ kind: "changed" as const, label: t("results.filterChanged", { count: counts.changed }) }] : []),
+    ...(counts.removed > 0 ? [{ kind: "removed" as const, label: t("results.filterRemoved", { count: counts.removed }) }] : []),
+    ...(counts.unchanged > 0 ? [{ kind: "unchanged" as const, label: t("results.filterUnchanged", { count: counts.unchanged }) }] : []),
+  ];
 
   return (
     <View style={{ gap: 10 }}>
@@ -677,8 +657,8 @@ export function DiffResultView({
           flexWrap: "wrap",
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <StatusBadge label={t(`results.${outcome.key}`)} tone={outcome.tone} theme={theme} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
+          <Badge label={t(`results.${outcome.key}`)} tone={outcome.tone} size="md" pill theme={theme} />
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
             {outcome.isPreview ? t("results.previewInfo") : t("results.syncInfo")}
           </Text>
@@ -688,24 +668,78 @@ export function DiffResultView({
         ) : null}
       </View>
 
-      <DiffChips counts={counts} theme={theme} />
+      {outcome.isPreview && hasChanges ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: theme.colors.accent,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <DiffChips counts={counts} theme={theme} />
+          <ActionButton
+            icon="check"
+            label={syncPending ? t("overview.syncing") : t("detail.applyChanges")}
+            variant="primary"
+            compact
+            disabled={!canApply}
+            busy={syncPending}
+            onPress={onApply}
+            theme={theme}
+          />
+        </View>
+      ) : (
+        <DiffChips counts={counts} theme={theme} />
+      )}
 
       {changeNotices.length > 0 ? (
         <View style={{ gap: 6 }}>
           {changeNotices.map((notice) => (
-            <NoticeBox key={notice} message={t(`results.changeNotices.${notice}`)} theme={theme} />
+            <Callout key={notice} message={t(`results.changeNotices.${notice}`)} theme={theme} />
           ))}
         </View>
       ) : null}
 
-      {result.models.length === 0 ? (
-        <NoticeBox message={t("results.noModelsInSource")} tone="warning" theme={theme} />
+      {totalModels === 0 ? (
+        <Callout tone="warning" message={t("results.noModelsInSource")} theme={theme} />
       ) : (
         <View style={{ gap: 8 }}>
-          {changedOrRemoved.length === 0 && !expanded ? (
-            <NoticeBox
-              message={t("catalog.allUnchangedBanner", { count: unchangedCount })}
+          {filterPills.length > 2 ? (
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+              {filterPills.map((pill) => (
+                <SegmentedPill
+                  key={pill.kind}
+                  label={pill.label}
+                  active={filterKind === pill.kind}
+                  onPress={() => setFilterKind(pill.kind)}
+                  theme={theme}
+                />
+              ))}
+            </View>
+          ) : null}
+
+          {showSearch ? (
+            <SearchField
+              value={search}
+              onChangeText={setSearch}
+              placeholder={t("catalog.searchPlaceholder")}
+              clearLabel={t("catalog.clearSearch")}
+              theme={theme}
+            />
+          ) : null}
+
+          {filterKind === "all" && !hasChanges && !showUnchanged && !search.trim() ? (
+            <Callout
               tone="success"
+              message={t("catalog.allUnchangedBanner", { count: counts.unchanged })}
               theme={theme}
             />
           ) : null}
@@ -722,9 +756,7 @@ export function DiffResultView({
             >
               {visible.map((item, index) => (
                 <Fragment key={`${item.model.id}-${item.change}-${index}`}>
-                  {index > 0 ? (
-                    <View style={{ height: 1, backgroundColor: theme.colors.border }} />
-                  ) : null}
+                  {index > 0 ? <View style={{ height: 1, backgroundColor: theme.colors.border }} /> : null}
                   <ModelItemRow
                     model={item.model}
                     change={item.change}
@@ -734,13 +766,29 @@ export function DiffResultView({
                 </Fragment>
               ))}
             </View>
+          ) : search.trim().length > 0 ? (
+            <View
+              style={{
+                paddingVertical: 16,
+                paddingHorizontal: 12,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface0,
+                alignItems: "center",
+              }}
+            >
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
+                {t("catalog.searchNoMatches", { query: search.trim() })}
+              </Text>
+            </View>
           ) : null}
 
-          {unchangedCount > 0 ? (
+          {filterKind === "all" && counts.unchanged > 0 && !search.trim() ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ expanded }}
-              onPress={() => setExpanded((value) => !value)}
+              accessibilityState={{ expanded: showUnchanged }}
+              onPress={() => setShowUnchanged((value) => !value)}
               style={({ pressed }) => ({
                 flexDirection: "row",
                 alignItems: "center",
@@ -751,7 +799,7 @@ export function DiffResultView({
               })}
             >
               <Icon
-                name={expanded ? "chevron-down" : "chevron-right"}
+                name={showUnchanged ? "chevron-down" : "chevron-right"}
                 size={14}
                 color={theme.colors.foregroundMuted}
               />
@@ -763,9 +811,9 @@ export function DiffResultView({
                   lineHeight: 17,
                 }}
               >
-                {expanded
+                {showUnchanged
                   ? t("results.hideUnchanged")
-                  : t("results.showUnchanged", { count: unchangedCount })}
+                  : t("results.showUnchanged", { count: counts.unchanged })}
               </Text>
             </Pressable>
           ) : null}

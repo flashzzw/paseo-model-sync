@@ -1,22 +1,20 @@
-import { diffCounts, type ModelDiffField, type PaseoModel } from "../shared/model";
-import { ModelSyncError } from "./errors";
+import {
+  countPreviewModels,
+  mergeCatalogModels,
+  type DiffCounts,
+  type ModelDiffField,
+  type PaseoModel,
+  type PreviewModel,
+} from "../shared/model";
+import { diagnosticError } from "./errors";
 
 export type ModelDiff = {
-  added: string[];
-  removed: string[];
-  changed: { id: string; fields: ModelDiffField[] }[];
-  unchanged: string[];
-  kept: string[];
   /** Every affected model with its change kind, in the order the sync result presents it. */
-  changes: ModelChange[];
+  models: PreviewModel[];
+  counts: DiffCounts;
   next: PaseoModel[];
   reordered: boolean;
 };
-
-export type ModelChange =
-  | { change: "added" | "unchanged"; model: PaseoModel }
-  | { change: "changed"; model: PaseoModel; fields: ModelDiffField[] }
-  | { change: "removed"; model: PaseoModel };
 
 /** True when two values are deeply equal. A missing key and an `undefined` key are equal. */
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -91,11 +89,11 @@ function cloneModel(model: PaseoModel): PaseoModel {
   return copy;
 }
 
-function assertUniqueIds(models: readonly PaseoModel[], side: string): void {
+function assertUniqueIds(models: readonly PaseoModel[], side: "source" | "current" | "additional"): void {
   const seen = new Set<string>();
   for (const { id } of models) {
     if (seen.has(id)) {
-      throw new ModelSyncError(`${side}包含重复 ID`);
+      throw diagnosticError("duplicate_model_ids", { side });
     }
     seen.add(id);
   }
@@ -107,53 +105,47 @@ export function diffModels(
   additional: PaseoModel[] = [],
 ): ModelDiff {
   const base = current ?? [];
-  assertUniqueIds(desired, "源模型列表");
-  assertUniqueIds(base, "Paseo 当前配置");
-  assertUniqueIds(additional, "Paseo 附加配置");
-  const configured = new Map(base.map((model) => [model.id, model]));
-  const overlayDefaults = new Set(additional.filter(m => m.isDefault).map(m => m.id));
-  for (const model of additional) {
-    configured.set(model.id, { ...configured.get(model.id), ...model });
-  }
+  assertUniqueIds(desired, "source");
+  assertUniqueIds(base, "current");
+  assertUniqueIds(additional, "additional");
+
+  const effective = mergeCatalogModels(base, additional);
+  const configured = new Map(effective.map((model) => [model.id, model]));
   const desiredIds = new Set(desired.map((model) => model.id));
-  const removed = [...configured.keys()].filter(id => !desiredIds.has(id));
-  const added: string[] = [];
-  const changed: ModelDiff["changed"] = [];
-  const unchanged: string[] = [];
-  const changes: ModelChange[] = [];
-  const common = [...configured.keys()].filter(id => desiredIds.has(id));
+  const common = effective.map((model) => model.id).filter((id) => desiredIds.has(id));
+
   let commonIndex = 0;
   let reordered = false;
+  const models: PreviewModel[] = [];
+
   for (const model of desired) {
     const previous = configured.get(model.id);
     if (!previous) {
-      added.push(model.id);
-      changes.push({ change: "added", model: cloneModel(model) });
+      models.push({ change: "added", model: cloneModel(model) });
       continue;
     }
     if (common[commonIndex++] !== model.id) reordered = true;
-    const fields = changedFields(overlayDefaults.size ? { ...previous, isDefault: overlayDefaults.has(model.id) } : previous, model);
-    if (fields.length) {
-      changed.push({ id: model.id, fields });
-      changes.push({ change: "changed", model: cloneModel(model), fields });
+    const fields = changedFields(previous, model);
+    if (fields.length > 0) {
+      models.push({ change: "changed", model: cloneModel(model), fields });
     } else {
-      unchanged.push(model.id);
-      changes.push({ change: "unchanged", model: cloneModel(model) });
+      models.push({ change: "unchanged", model: cloneModel(model) });
     }
   }
-  // Removed models are listed after the catalog that survives, in their previous order.
-  for (const id of removed) {
-    const previous = configured.get(id);
-    if (previous) changes.push({ change: "removed", model: cloneModel(previous) });
+
+  // Removed models appear after the catalog that survives, in their previous order.
+  for (const previous of effective) {
+    if (!desiredIds.has(previous.id)) {
+      models.push({ change: "removed", model: cloneModel(previous) });
+    }
   }
-  return { added, removed, changed, unchanged, kept: [], changes, reordered, next: desired.map(cloneModel) };
-}
 
-export { diffCounts };
-
-export function summarizeDiff(diff: ModelDiff): string {
-  const counts = diffCounts(diff);
-  return `新增 ${counts.added}，更新 ${counts.changed}，移除 ${counts.removed}，保留 ${counts.kept}，未变 ${counts.unchanged}`;
+  return {
+    models,
+    counts: countPreviewModels(models),
+    reordered,
+    next: desired.map(cloneModel),
+  };
 }
 
 /** Read-back must match the whole array, including order and any unexpected extra IDs. */
