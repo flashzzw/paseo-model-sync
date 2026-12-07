@@ -1,19 +1,25 @@
 # paseo-model-sync
 
-A Paseo plugin that inspects every coding agent configured or available on a Paseo daemon and performs one-way model catalog synchronization from local tool settings into Paseo's provider configuration.
+A unified model catalog control plane for Paseo daemons. It inspects every coding agent configured or available on a Paseo host and manages its model catalog using the right strategy for each agent — without ever modifying provider `command` or `env` settings.
 
-Supported native source formats:
-- **Claude Code** (`claude-settings`)
-- **Codex** (`codex`)
-- **OpenCode** (`opencode`, v1 `provider` & v2 `providers` JSON/JSONC)
-- **Pi** (`pi`, `models.json` + optional `settings.json`)
-- **Oh My Pi / OMP** (`omp`, `models.yml`/`yaml`/`json` + optional `config.yml`/`yaml`)
-- **Antigravity / Magpie** (`antigravity-magpie`)
-- **Paseo Models JSON** (`paseo-models-json`, generic format for any custom or ACP agent)
+## Two active strategies (+ inspect-only)
 
-Built-in agents without a stable local model file — such as **GitHub Copilot** (`copilot`) and unbound custom ACP providers — appear as **Catalog only** by default so you can still inspect their live Paseo model catalog, or bind a `Paseo Models JSON` (or other) source format and path at any time.
+1. **Local file sync (`file-sync`)** — One-way synchronization from local tool settings into `providers.<id>.models` (and `additionalModels: []`). Default for:
+   - **Claude Code** (`claude-settings`)
+   - **Codex** (`codex`)
+   - **OpenCode** (`opencode`, v1 `provider` & v2 `providers` JSON/JSONC)
+   - **Pi** (`pi`, `models.json` + optional `settings.json`)
+   - **Oh My Pi / OMP** (`omp`, `models.yml`/`yaml`/`json` + optional `config.yml`/`yaml`)
+   - Any custom `extends` variant of the above, plus optional **Antigravity / Magpie** (`antigravity-magpie`) and generic **Paseo Models JSON** (`paseo-models-json`) when explicitly configured.
+2. **Dynamic discovery refresh (`discovery-refresh`)** — Triggers Paseo's native `providers.refresh({ providers: [id] })` on demand, on optional trigger file changes (`watchPaths`), or on a staggered periodic schedule. Never writes static `models`. Default for:
+   - **Antigravity** (`antigravity`, with default trigger watch paths for Magpie's `magpie-settings.json` and `adapter.json`)
+   - **GitHub Copilot** (`copilot`)
+   - Custom **ACP** and standalone plugin providers (such as `agy-any`)
+3. **Inspect only (`inspect-only`)** — Read-only inspection of the live Paseo catalog (list or raw JSON) with no background watching or writes.
 
-Manage agents, preview diffs, apply updates, or configure background auto-sync from **Settings → Plugins → Model Sync → Sync Settings**. The bilingual `en` / `zh-CN` UI communicates over `model-sync.status`, `model-sync.status.watch`, `model-sync.preview`, and `model-sync.sync`.
+If a `discovery-refresh` provider still has legacy static `providers.<id>.models` in Paseo config (which causes Paseo to mask dynamic discovery), Model Sync automatically highlights the conflict, pauses background refresh for that provider, and offers a confirmed one-click **Clear static override & refresh** action that sets `models: []` and `additionalModels: []` without touching `command` or `env`.
+
+Manage agents, preview or apply file syncs, trigger discovery refreshes, clear static overrides, or configure background automation from **Settings → Plugins → Model Sync → Sync Settings**. The bilingual `en` / `zh-CN` UI communicates over `model-sync.status`, `model-sync.status-stream`, `model-sync.preview`, `model-sync.sync`, `model-sync.refresh`, and `model-sync.clear-override`.
 
 ## Install
 
@@ -23,15 +29,15 @@ With plugins enabled on your Paseo daemon (`>= 0.17.3` on both daemon and client
 paseo plugin install github:flashzzw/paseo-model-sync
 ```
 
-Git installation runs `npm ci --omit=dev --ignore-scripts` to install locked runtime dependencies (`@getpaseo/client`, `smol-toml`, `ws`, `yaml`). New installations start with **Auto sync** set to **Off** (`autoSyncMode: "off"`).
+Git installation runs `npm ci --omit=dev --ignore-scripts` to install locked runtime dependencies (`@getpaseo/client`, `smol-toml`, `ws`, `yaml`). New installations start with both **Local file auto-sync** (`autoSyncMode: "off"`) and **Background discovery refresh** (`autoRefreshEnabled: false`) disabled by default.
 
 Install Model Sync separately on each Linux, WSL, or Windows daemon whose models you want to manage. Each installation resolves that daemon's own providers, launch environment, and local files.
 
-## Replacement model
+## File-sync replacement model
 
-Source files are read only on the daemon host. Each enabled provider writes only its own target, `providers.<provider-id>.models`. For example, a custom `claude-work` provider that extends `claude` automatically inherits the `claude-settings` format and writes `providers.claude-work.models`.
+Source files are read only on the daemon host. Each enabled `file-sync` provider writes only its own target, `providers.<provider-id>.models`. For example, a custom `claude-work` provider that extends `claude` automatically inherits the `claude-settings` format and writes `providers.claude-work.models`.
 
-An applied sync replaces that provider's complete model list in source order. The plugin sends one config patch containing the new `models` array and `additionalModels: []`, then reads both fields back and succeeds only when `models` matches in content and order and `additionalModels` is empty.
+An applied file sync replaces that provider's complete model list in source order. The plugin sends one config patch containing the new `models` array and `additionalModels: []`, then reads both fields back and succeeds only when `models` matches in content and order and `additionalModels` is empty.
 
 - Model entries absent from the source are removed; entries present in the source are added or updated.
 - Source order is significant: reordering models triggers a write.
@@ -46,15 +52,24 @@ An applied sync replaces that provider's complete model list in source order. Th
 - Manual **Sync** writes `models: []` and `additionalModels: []`, letting Paseo fall back to provider discovery.
 - Background **Auto-sync (Apply)** pauses on an empty source instead of automatically deleting the Paseo catalog.
 
+## Dynamic discovery refresh model
+
+- Manual **Refresh now** and **Refresh discovery** trigger `paseo.providers.refresh({ providers: [id] })` and diff the refreshed Paseo discovery snapshot against the previous snapshot.
+- Background automation runs only when `autoRefreshEnabled: true` and the provider is enabled:
+  - Optional `watchPaths` (missing files silently ignored; baseline-stamped so watcher reattach never triggers idle ACP subprocesses) trigger a debounced refresh when a watched file actually changes.
+  - Periodic refresh (`refreshIntervalSec > 0`, `60..86400` seconds, or `0` for watch/manual only) schedules staggered refreshes with exponential backoff on transient failures.
+  - Background discovery refreshes execute through an isolated concurrency-1 queue with per-provider in-flight locking so slow ACP refreshes never block `file-sync` operations.
+- When `providers.<id>.models` is non-empty on a `discovery-refresh` provider, automatic background refresh pauses with `static_override_masking`, and `model-sync.clear-override` clears `models: []` + `additionalModels: []` safely.
+
 ## Source formats and provider binding
 
-Model Sync decouples **Provider Binding** (which Paseo provider ID is shown and what target it writes) from **Source Format** (how local files are discovered and parsed). See [GLOSSARY.md](./GLOSSARY.md) and [`docs/adr/`](./docs/adr/) for the architecture decisions.
+Model Sync decouples **Provider Binding** (strategy, target provider ID, refresh cadence, trigger files) from **Source Format** (how local files are discovered and parsed). See [GLOSSARY.md](./GLOSSARY.md) and [`docs/adr/`](./docs/adr/) for the architecture decisions (ADR-0001..0005).
 
-Binding priority for each provider:
-1. Explicit user override (`providers.<id>.sourceFormat` and optional `sourcePath`).
-2. Built-in or `extends` base provider mapping (`claude`, `codex`, `opencode`, `pi`, `omp`).
-3. Legacy compatibility mapping for `antigravity` → `antigravity-magpie`.
-4. Fallback to **Catalog only** (inspect Paseo models, no background watching, opt-in via format override).
+Default strategy & binding priority for each provider:
+1. Explicit user override (`providers.<id>.strategy`, plus optional `sourceFormat`/`sourcePath` for `file-sync` or `refreshIntervalSec`/`watchPaths` for `discovery-refresh`).
+2. Legacy `file-sync` shorthand: specifying `sourceFormat` or `sourcePath` without `strategy` implies `file-sync`.
+3. Auto-bound local file agent families (`claude`, `codex`, `opencode`, `pi`, `omp`, and their `extends` children) → `file-sync`.
+4. All other providers (`antigravity`, `copilot`, `extends: "acp"`, plugin providers like `agy-any`) → `discovery-refresh` (with `antigravity-magpie` retained as fallback adapter if you switch `antigravity` to `file-sync`).
 
 | Format ID | Agent family | Default discovery on daemon host | Accepted override extensions |
 | --- | --- | --- | --- |
@@ -63,62 +78,69 @@ Binding priority for each provider:
 | `opencode` | **OpenCode** | `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, or `XDG_CONFIG_HOME/opencode/opencode.{jsonc,json}` | `.jsonc`, `.json` |
 | `pi` | **Pi** | `<PI_CODING_AGENT_DIR>` or `~/.pi/agent` (`models.json` + optional `settings.json`) | `.json`, `.jsonc` |
 | `omp` | **Oh My Pi** | `<PI_CODING_AGENT_DIR>` or `~/.omp/agent` (`models.{yml,yaml,json}` + optional `config.{yml,yaml}`) | `.yml`, `.yaml`, `.json` |
-| `antigravity-magpie` | **Antigravity / Magpie** | `~/.gemini/antigravity-cli/magpie-settings.json` | `.json` |
+| `antigravity-magpie` | **Antigravity / Magpie** (fallback `file-sync`) | `~/.gemini/antigravity-cli/magpie-settings.json` | `.json` |
 | `paseo-models-json` | **Paseo Models JSON** | None (explicit `sourcePath` required) | `.json` |
 
-Every adapter fails closed when custom wrapper scripts, inline config env vars (e.g. `OPENCODE_CONFIG_CONTENT`), or explicit CLI profile/settings flags make automatic path resolution ambiguous — prompting you to pick an explicit source override file in the agent's detail modal.
+Every file-sync adapter fails closed when custom wrapper scripts, inline config env vars (e.g. `OPENCODE_CONFIG_CONTENT`), or explicit CLI profile/settings flags make automatic path resolution ambiguous — prompting you to pick an explicit source override file in the agent's detail modal.
 
-## Settings (Schema v4)
+## Settings (Schema v5)
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `autoSyncMode` | `"off"` | Background watch behavior: `"off"`, `"preview"` (watch & cache diffs without writing), or `"apply"` (watch & apply non-empty diffs). |
-| `providers.<id>.enabled` | `true` for auto-bound syncable agents; `false` for catalog-only agents | Enable or disable syncing this provider. |
-| `providers.<id>.sourceFormat` | Automatic | Bind a specific source format adapter to this provider. |
-| `providers.<id>.sourcePath` | Automatic | Point this provider to a specific local file on the daemon host. |
+| `autoSyncMode` | `"off"` | Background `file-sync` watch behavior: `"off"`, `"preview"`, or `"apply"`. |
+| `autoRefreshEnabled` | `false` | Master toggle for background `discovery-refresh` watchers and periodic schedules. |
+| `defaultRefreshIntervalSec` | `300` | Default periodic refresh interval in seconds (`0` = watch/manual only, or `60..86400`). |
+| `providers.<id>.enabled` | `true` for available active agents; `false` for unavailable or `inspect-only` | Include this provider in batch and background operations. |
+| `providers.<id>.strategy` | Automatic (`file-sync` or `discovery-refresh`) | Override strategy: `"file-sync"`, `"discovery-refresh"`, or `"inspect-only"`. |
+| `providers.<id>.sourceFormat` | Automatic | Bind a specific source format adapter (`file-sync`). |
+| `providers.<id>.sourcePath` | Automatic | Point a `file-sync` provider to a specific local file on the daemon host. |
+| `providers.<id>.refreshIntervalSec` | Follow global | Per-provider periodic refresh interval override (`0` or `60..86400`). |
+| `providers.<id>.watchPaths` | Automatic (default trigger files for `antigravity`, none otherwise) | Optional absolute or `~/` trigger file paths for `discovery-refresh`. |
 
-Settings v1, v2, and v3 migrate losslessly to v4:
-- Legacy `autoSync: false` → `autoSyncMode: "off"`.
-- Legacy `autoSync: true, dryRun: true` → `autoSyncMode: "preview"`.
-- Legacy `autoSync: true, dryRun: false` → `autoSyncMode: "apply"`.
-- Legacy top-level `claude`, `codex`, and `antigravity` booleans merge into `providers.<id>.enabled` (per-provider values take precedence).
+Settings v1, v2, v3, and v4 migrate losslessly to v5:
+- v1–v3 `autoSync` + `dryRun` and legacy top-level provider booleans migrate identically.
+- v4 providers with explicit `sourceFormat` or `sourcePath` preserve `strategy: "file-sync"`.
+- Unoverridden `antigravity` transitions cleanly to `discovery-refresh` and immediately detects any legacy static `models` override for one-click cleanup.
 
 ### RPC & subscription contracts
 
 | Contract | Kind | Behavior |
 | --- | --- | --- |
-| `model-sync.status` | RPC | Returns version, host platform, `autoSyncMode`, monotonic `catalogVersion`, `settingsError`, `discoveryError`, registered `formats`, per-provider binding & runtime status, and cached `lastResults`. |
-| `model-sync.status.watch` | Subscription | Streams live `StatusSnapshot` updates whenever settings, watchers, sync results, or `catalogVersion` change. |
-| `model-sync.preview` | RPC | Read-only diff for one provider or all enabled syncable providers. |
-| `model-sync.sync` | RPC | Applies the full-replacement catalog patch for one provider or all enabled syncable providers. |
+| `model-sync.status` | RPC | Returns version, host platform, `autoSyncMode`, `autoRefreshEnabled`, `defaultRefreshIntervalSec`, monotonic `catalogVersion`, `settingsError`, `discoveryError`, registered `formats`, per-provider strategy/binding/static-override/runtime status, and cached `lastResults`. |
+| `model-sync.status-stream` | Subscription | Streams live `StatusSnapshot` updates whenever settings, watchers, sync/refresh results, or `catalogVersion` change. |
+| `model-sync.preview` | RPC | Read-only diff for one `file-sync` provider or all enabled `file-sync` providers. |
+| `model-sync.sync` | RPC | Applies the full-replacement catalog patch for one `file-sync` provider or all enabled `file-sync` providers. |
+| `model-sync.refresh` | RPC | Triggers `paseo.providers.refresh` for one `discovery-refresh` provider or all enabled `discovery-refresh` providers and returns snapshot diffs. |
+| `model-sync.clear-override` | RPC | Clears `models: []` and `additionalModels: []` for a provider (without touching `command` or `env`), verifies read-back, and optionally refreshes dynamic discovery. |
 
 ## Privacy and security
 
 - Reads local tool configuration strictly on the daemon host. Never opens credential files (`auth.json`, `.env`, `local-credential`, etc.) and ignores API keys or tokens inside multi-purpose config files.
+- Never modifies `command` or `env` on any Paseo provider.
 - Structured diagnostics (`{ code, params }`) cross the server ↔ client boundary without raw file contents, secrets, or parser excerpts.
 - Sends nothing to external services.
-- Background sync connects only to the local daemon for the same Paseo home using verified local transports (loopback TCP, Unix socket, or Windows named pipe).
+- Background automation connects only to the local daemon for the same Paseo home using verified local transports (loopback TCP, Unix socket, or Windows named pipe).
 
 ## Project structure
 
 ```text
 GLOSSARY.md                 # Domain terminology
-docs/adr/                   # Architecture Decision Records (ADR-0001..0004)
-shared/                     # Schemas, model overlay merge, settings v4, diagnostics, RPC contracts
+docs/adr/                   # Architecture Decision Records (ADR-0001..0005)
+shared/                     # Schemas, snapshot normalization, overlay merge, settings v5, diagnostics, RPC contracts
 server/
   sources/                  # Deep Source Registry + 7 SourceFormatAdapter modules
-  coordinator.ts            # Deep Sync Coordinator (queue, incremental watchers, live push)
+  coordinator.ts            # Deep Sync Coordinator (file-sync queue, isolated discovery-refresh queue, incremental watchers, live push)
   file-monitor.ts           # Parent-directory watcher and periodic consistency check
   connection.ts             # Verified local Paseo daemon connection
   diff.ts                   # Ordered model diff computation
   errors.ts                 # Secret-free ModelSyncError & structured diagnostic helpers
 client/
-  workspace-state.ts        # Pure in-process roster, confirmation, and filter projections
+  workspace-state.ts        # Pure in-process 4-group roster, confirmation, and validation projections
   catalog.ts                # Paseo config + snapshot catalog parsing (overlay deduplication)
   diagnostics.ts            # Bilingual structured diagnostic & format label rendering
   messages.ts               # Bilingual en / zh-CN message catalog
   use-model-sync.ts         # Thin React controller hook (subscription + RPC)
-  settings.tsx              # Settings screen & confirmation modal
+  settings.tsx              # Settings screen, static override banner & confirmation modal
   components/               # ProviderRoster, ProviderDetailModal, ModelList, UI primitives
 index.server.ts             # Thin Paseo server plugin entry
 index.client.tsx            # Paseo client plugin entry

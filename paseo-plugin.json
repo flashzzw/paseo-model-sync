@@ -1,7 +1,7 @@
 {
   "id": "model-sync",
   "name": "Model Sync",
-  "description": "Inspect and synchronize Paseo model catalogs from Claude Code, Codex, OpenCode, Pi, Oh My Pi, Antigravity, and Paseo JSON sources, with live previews and optional auto-sync.",
+  "description": "Unified Paseo model catalog control plane: sync local agent configs (Claude Code, Codex, OpenCode, Pi, Oh My Pi, Paseo JSON) and refresh dynamic/ACP catalogs (Antigravity, Copilot, custom ACP) with live previews, optional schedules, and static override cleanup.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-overview.png",
@@ -10,7 +10,7 @@
   "translations": {
     "zh-CN": {
       "name": "模型同步",
-      "description": "查看并同步来自 Claude Code、Codex、OpenCode、Pi、Oh My Pi、Antigravity 与 Paseo JSON 的 Paseo 模型目录，支持实时预览与可选自动同步。"
+      "description": "Paseo 统一模型目录控制面：支持同步 Claude Code、Codex、OpenCode、Pi、Oh My Pi 与 Paseo JSON 等本地配置，并统一刷新 Antigravity、Copilot 与自定义 ACP 的动态发现目录，内置静态覆盖检测与一键清理。"
     }
   },
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],

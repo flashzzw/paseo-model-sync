@@ -1,38 +1,34 @@
 # Model Sync overview
 
-Model Sync lets you inspect every coding agent configured or available on a Paseo daemon and synchronize local tool model catalogs one way into Paseo's provider configuration.
+Model Sync is a unified model catalog control plane for every coding agent configured or available on a Paseo daemon. It combines **Local file sync** (`file-sync`) for file-configured CLI tools with **Dynamic discovery refresh** (`discovery-refresh`) for ACP and plugin providers — without ever modifying launch `command` or `env` settings.
 
-Supported native source formats include **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi (OMP)**, **Antigravity/Magpie**, and generic **Paseo Models JSON**. Agents without a local model file (such as **GitHub Copilot** and unbound custom **ACP** providers) stay visible as **Catalog only** so you can inspect their live Paseo models or bind a source format at any time.
+Open **Settings → Plugins → Model Sync → Sync Settings** to browse agents grouped by strategy, inspect live Paseo catalogs (list or raw JSON), preview/apply local file syncs, trigger dynamic discovery refreshes, clear stale static overrides, or enable daemon-side background automation. The UI follows Paseo's `en` / `zh-CN` language and theme.
 
-Open **Settings → Plugins → Model Sync → Sync Settings** to browse agents, inspect live Paseo catalogs (list or raw JSON), preview diffs, apply syncs, or enable daemon-side background auto-sync. The UI follows Paseo's `en` / `zh-CN` language and theme.
+## Dual-track catalog control
 
-## How a sync works
+- **Local file sync (`file-sync`)** — Default for **Claude Code**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi (OMP)**, and their custom `extends` variants. Reads local daemon-host config files read-only, previews ordered diffs, and replaces `providers.<id>.models` (+ `additionalModels: []`) with read-back verification.
+- **Dynamic discovery refresh (`discovery-refresh`)** — Default for **Antigravity**, **GitHub Copilot**, custom **ACP** providers, and standalone plugin providers (such as `agy-any`). Triggers Paseo's native `providers.refresh({ providers: [id] })` manually, on optional trigger file changes (`watchPaths`), or on a staggered periodic schedule without writing static `models`.
+- **Inspect only (`inspect-only`)** — Read-only catalog inspection with no background watchers or writes.
+- **Static override detection & cleanup** — If a `discovery-refresh` provider still has non-empty static `models` in Paseo config (masking dynamic discovery), Model Sync flags the conflict, pauses background refresh for that provider, and offers a confirmed one-click **Clear static override & refresh** (`models: [], additionalModels: []`).
 
-- Synchronization is strictly one way, from local daemon-host files to Paseo. Source files are read only.
-- Each provider writes only its own `providers.<provider-id>.models`, including custom `extends` variants.
-- An applied sync replaces the complete provider catalog in source order (`models` + `additionalModels: []`) and verifies the read-back matches before reporting success.
-- **Manual Preview** is always read-only; **Manual Sync** always applies (with a quick confirmation when syncing without a preview or when removing/clearing models).
-- **Auto-sync mode** controls background file watching independently: **Off**, **Watch & preview** (caches diffs without writing), or **Watch & auto-apply** (automatically writes non-empty diffs and pauses on empty sources).
+## Background automation
 
-## Provider binding and sources
-
-- Auto-bound agents (**Claude Code**, **Codex**, **OpenCode**, **Pi**, **Oh My Pi**, **Antigravity**, and any custom `extends` variant) automatically select their matching source format and default enabled state.
-- Any provider can override its **Source format** and **Source path** inside its detail modal, or reset back to automatic resolution in one click.
-- Built-in **Paseo Models JSON** lets custom or ACP agents sync from a standard JSON model list (`PaseoModel[]` or `{ "models": [...] }`).
-- Every adapter fails closed when custom wrapper scripts, inline config env vars, or explicit profile flags prevent safe path resolution.
+- **Local file auto-sync** (`autoSyncMode`): **Off**, **Preview only** (watches files and caches diffs without writing), or **Auto apply** (writes non-empty diffs and pauses automatically on empty sources). Independent of manual Preview/Sync.
+- **Background discovery refresh** (`autoRefreshEnabled` + `defaultRefreshIntervalSec`): watches optional trigger files (baseline-stamped so idle reattaches never spawn ACP subprocesses) and schedules staggered periodic refreshes with backoff, isolated from the file-sync queue.
 
 ## Settings migration
 
-Settings schema v4 stores `autoSyncMode` and per-provider `{ enabled, sourceFormat, sourcePath }` under `providers.<id>`. Saved v1, v2, and v3 settings migrate automatically without losing toggles or overrides.
+Settings schema v5 adds `autoRefreshEnabled`, `defaultRefreshIntervalSec`, and per-provider `strategy`, `refreshIntervalSec`, and `watchPaths`. Saved v1–v4 settings migrate automatically: explicit `sourceFormat`/`sourcePath` overrides stay on `file-sync`, while unoverridden `antigravity` transitions cleanly to `discovery-refresh`.
 
 ## Safety
 
 - Source reads stay on the daemon host. Tool credential files are never opened, and credential fields inside config files are ignored.
-- Server-to-client diagnostics use structured secret-free codes and localized messages without raw file contents or parser excerpts.
-- Background sync connects only to the local Paseo daemon over verified local transports (loopback TCP, Unix socket, or Windows named pipe).
+- Launch `command` and `env` fields are never modified.
+- Server-to-client diagnostics use structured secret-free codes without raw file contents or parser excerpts.
+- Background automation connects only to the local Paseo daemon over verified local transports (loopback TCP, Unix socket, or Windows named pipe).
 
 ## Limits
 
 - Requires Paseo `>= 0.17.3` on both daemon and client.
-- Background auto-sync requires the daemon's local listener and credential.
+- Background automation requires the daemon's local listener and credential.
 - Changes in Paseo are not synchronized back to local tool configs.
