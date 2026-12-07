@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PaseoModel } from "../shared/model";
+import type { PaseoModel, ProviderSnapshotLike, SnapshotEntryLike } from "../shared/model";
 import type { StatusSnapshot } from "../shared/rpc";
 import { modelSyncSettings, type ModelSyncPreferences } from "../shared/settings";
 import {
@@ -50,7 +50,11 @@ class FakePaseo {
   config: DaemonConfigShape;
   available: { provider: string; available: boolean }[];
   patches: ModelsConfigPatch[] = [];
+  refreshCalls: (string[] | undefined)[] = [];
+  snapshotEntries: Record<string, SnapshotEntryLike> = {};
+  onRefresh?: (providers: string[] | undefined) => Promise<void> | void;
   listAvailableError: Error | null = null;
+  refreshError: Error | null = null;
 
   constructor(
     config: DaemonConfigShape = { providers: {} },
@@ -62,6 +66,10 @@ class FakePaseo {
   ) {
     this.config = config;
     this.available = available;
+  }
+
+  private buildSnapshot(): ProviderSnapshotLike {
+    return { entries: Object.values(this.snapshotEntries) };
   }
 
   api: CoordinatorPaseo = {
@@ -85,6 +93,13 @@ class FakePaseo {
       listAvailable: async () => {
         if (this.listAvailableError) throw this.listAvailableError;
         return { providers: [...this.available] };
+      },
+      snapshot: async () => structuredClone(this.buildSnapshot()),
+      refresh: async (options) => {
+        this.refreshCalls.push(options?.providers ? [...options.providers] : undefined);
+        if (this.refreshError) throw this.refreshError;
+        if (this.onRefresh) await this.onRefresh(options?.providers);
+        return { acknowledged: true };
       },
     },
   };
@@ -238,21 +253,33 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     await coordinator.dispose();
   });
 
-  it("incrementally reconciles watchers on settings updates without restarting unchanged providers", async () => {
+  it("incrementally reconciles watchers on settings updates without restarting unchanged providers or cross-strategy watchers", async () => {
     const dir = await makeTempDir();
     const claudeFile = join(dir, "claude.json");
     const codexFile = join(dir, "codex.json");
+    const magpieFile = join(dir, "magpie-settings.json");
     await writeFile(claudeFile, JSON.stringify({ model: "c1" }));
     await writeFile(codexFile, JSON.stringify({ models: [{ slug: "x1" }] }));
+    await writeFile(magpieFile, JSON.stringify({}));
 
     const settings = new FakeSettingsStore({
       autoSyncMode: "preview",
+      autoRefreshEnabled: true,
+      defaultRefreshIntervalSec: 0,
       providers: {
         claude: { enabled: true, sourceFormat: "claude-settings", sourcePath: claudeFile },
         codex: { enabled: true, sourceFormat: "codex", sourcePath: codexFile },
+        antigravity: { enabled: true, strategy: "discovery-refresh", watchPaths: [magpieFile] },
       },
     });
-    const paseo = new FakePaseo();
+    const paseo = new FakePaseo(
+      { providers: {} },
+      [
+        { provider: "claude", available: true },
+        { provider: "codex", available: true },
+        { provider: "antigravity", available: true },
+      ],
+    );
     const watches = new FakeWatchHub();
 
     const coordinator = createSyncCoordinator({
@@ -269,24 +296,46 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     coordinator.start();
     await flush(60);
 
-    expect(watches.activeCount()).toBe(2);
+    expect(watches.activeCount()).toBe(3);
     const claudeWatch = watches.created.find((w) => w.paths.includes(claudeFile))!;
     const codexWatch = watches.created.find((w) => w.paths.includes(codexFile))!;
+    const agyWatch = watches.created.find((w) => w.paths.includes(magpieFile))!;
     expect(claudeWatch.closed).toBe(false);
     expect(codexWatch.closed).toBe(false);
+    expect(agyWatch.closed).toBe(false);
 
-    // Disable only codex -> claude watcher MUST remain open and NOT be recreated!
+    // Disable only codex -> claude AND antigravity watchers MUST remain open!
     settings.update({
       autoSyncMode: "preview",
+      autoRefreshEnabled: true,
+      defaultRefreshIntervalSec: 0,
       providers: {
         claude: { enabled: true, sourceFormat: "claude-settings", sourcePath: claudeFile },
         codex: { enabled: false, sourceFormat: "codex", sourcePath: codexFile },
+        antigravity: { enabled: true, strategy: "discovery-refresh", watchPaths: [magpieFile] },
       },
     });
     await flush(60);
 
     expect(claudeWatch.closed).toBe(false);
+    expect(agyWatch.closed).toBe(false);
     expect(codexWatch.closed).toBe(true);
+
+    // Toggle autoRefreshEnabled off -> ONLY antigravity watcher closes, claude stays intact!
+    settings.update({
+      autoSyncMode: "preview",
+      autoRefreshEnabled: false,
+      defaultRefreshIntervalSec: 0,
+      providers: {
+        claude: { enabled: true, sourceFormat: "claude-settings", sourcePath: claudeFile },
+        codex: { enabled: false, sourceFormat: "codex", sourcePath: codexFile },
+        antigravity: { enabled: true, strategy: "discovery-refresh", watchPaths: [magpieFile] },
+      },
+    });
+    await flush(60);
+
+    expect(claudeWatch.closed).toBe(false);
+    expect(agyWatch.closed).toBe(true);
     expect(watches.created.filter((w) => w.paths.includes(claudeFile))).toHaveLength(1);
     expect(paseo.patches).toHaveLength(0);
 
@@ -337,6 +386,347 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     await coordinator.dispose();
   });
 
+  it("executes manual discovery-refresh, computes snapshot diff, handles errors, and skips file-sync providers", async () => {
+    const dir = await makeTempDir();
+    const settings = new FakeSettingsStore({
+      autoSyncMode: "off",
+      autoRefreshEnabled: false,
+      providers: {
+        copilot: { enabled: false },
+      },
+    });
+    const paseo = new FakePaseo(
+      { providers: {} },
+      [
+        { provider: "claude", available: true },
+        { provider: "antigravity", available: true },
+        { provider: "copilot", available: true },
+      ],
+    );
+
+    paseo.snapshotEntries.antigravity = {
+      provider: "antigravity",
+      fetchedAt: "2026-12-07T10:00:00.000Z",
+      models: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", isDefault: true }],
+    };
+
+    paseo.onRefresh = (providers) => {
+      if (providers?.includes("antigravity")) {
+        paseo.snapshotEntries.antigravity = {
+          provider: "antigravity",
+          fetchedAt: "2026-12-07T10:05:00.000Z",
+          models: [
+            { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", isDefault: true },
+            { id: "claude-opus-5", label: "Opus 5" },
+          ],
+        };
+      }
+    };
+
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      home: () => dir,
+      platform: "linux",
+      env: {},
+    });
+
+    // Calling refresh on a file-sync provider skips cleanly.
+    const wrongStrategy = await coordinator.refresh(paseo.api, { provider: "claude" });
+    expect(wrongStrategy.results[0]).toEqual({
+      status: "skipped",
+      provider: "claude",
+      reason: { code: "provider_not_discovery_refresh" },
+    });
+
+    // Calling refresh on antigravity refreshes snapshot and reports +1 added.
+    const refreshed = await coordinator.refresh(paseo.api, { provider: "antigravity" });
+    expect(paseo.refreshCalls).toEqual([["antigravity"]]);
+    expect(refreshed.results[0]).toMatchObject({
+      status: "ok",
+      provider: "antigravity",
+      triggeredBy: "manual",
+      fetchedAt: "2026-12-07T10:05:00.000Z",
+      counts: { added: 1, changed: 0, removed: 0, unchanged: 1 },
+    });
+    expect(
+      refreshed.results[0]?.status === "ok" ? refreshed.results[0].maskedByStaticOverride : undefined,
+    ).toBeUndefined();
+
+    const snap = await coordinator.status(paseo.api);
+    expect(snap.catalogVersion).toBe(1);
+    expect(snap.lastResults?.antigravity?.kind).toBe("refresh");
+    const agyStatus = snap.providers.find((p) => p.provider === "antigravity");
+    expect(agyStatus?.runtime.phase).toBe("refreshed");
+    expect(agyStatus?.runtime.paseoFetchedAt).toBe("2026-12-07T10:05:00.000Z");
+
+    // Paseo returning an entry.error produces secret-free paseo_refresh_error diagnostic.
+    paseo.onRefresh = () => {
+      paseo.snapshotEntries.antigravity = {
+        provider: "antigravity",
+        error: "upstream secret token leak should not cross wire",
+        models: [],
+      };
+    };
+    const errored = await coordinator.refresh(paseo.api, { provider: "antigravity" });
+    expect(errored.results[0]).toEqual({
+      status: "error",
+      provider: "antigravity",
+      error: { code: "paseo_refresh_error", params: { provider: "antigravity" } },
+    });
+
+    await coordinator.dispose();
+  });
+
+  it("clears static override cleanly without modifying command or env, optionally runs post-clear refresh, and resumes paused watcher", async () => {
+    const dir = await makeTempDir();
+    const magpieFile = join(dir, "magpie-settings.json");
+    await writeFile(magpieFile, JSON.stringify({ v: 1 }));
+
+    const settings = new FakeSettingsStore({
+      autoRefreshEnabled: true,
+      defaultRefreshIntervalSec: 0,
+      providers: {
+        antigravity: { strategy: "discovery-refresh", enabled: true, watchPaths: [magpieFile] },
+      },
+    });
+    const paseo = new FakePaseo(
+      {
+        providers: {
+          antigravity: {
+            command: ["node", "/opt/magpie/adapter.js"],
+            env: { MAGPIE_SECRET: "keep-intact" },
+            models: [{ id: "stale-static", label: "Stale Static" }],
+            additionalModels: [{ id: "stale-overlay", label: "Stale Overlay" }],
+          },
+        },
+      },
+      [{ provider: "antigravity", available: true }],
+    );
+    paseo.onRefresh = () => {
+      paseo.snapshotEntries.antigravity = {
+        provider: "antigravity",
+        fetchedAt: "2026-12-07T12:00:00.000Z",
+        models: [{ id: "live-model", label: "Live Model", isDefault: true }],
+      };
+    };
+
+    const watches = new FakeWatchHub();
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      watch: watches.watch,
+      home: () => dir,
+      platform: "linux",
+      env: {},
+      timings: { debounceMs: 5, stabilityCheckMs: 5, retryDelaysMs: [10], providerRefreshMs: 60_000, providerRefreshRetryMs: [10] },
+    });
+
+    coordinator.start();
+    await flush(60);
+
+    // Static override masking pauses background discovery and creates 0 watchers.
+    expect(watches.activeCount()).toBe(0);
+    expect(paseo.refreshCalls).toHaveLength(0);
+    const maskedStatus = await coordinator.status(paseo.api);
+    const agyMasked = maskedStatus.providers.find((p) => p.provider === "antigravity");
+    expect(agyMasked?.staticOverrideMasking).toBe(true);
+    expect(agyMasked?.runtime.phase).toBe("paused");
+    expect(agyMasked?.runtime.diagnostic).toEqual({
+      code: "static_override_masking",
+      params: { provider: "antigravity", count: 1 },
+    });
+
+    // Manual refresh while masked still executes and flags maskedByStaticOverride: true.
+    const manualWhileMasked = await coordinator.refresh(paseo.api, { provider: "antigravity" });
+    expect(manualWhileMasked.results[0]).toMatchObject({
+      status: "ok",
+      provider: "antigravity",
+      maskedByStaticOverride: true,
+    });
+
+    // Clear override with post-clear refresh.
+    const cleared = await coordinator.clearOverride(paseo.api, {
+      provider: "antigravity",
+      refresh: true,
+    });
+    expect(cleared).toMatchObject({
+      status: "ok",
+      provider: "antigravity",
+      written: true,
+      clearedModelsCount: 1,
+      clearedAdditionalCount: 1,
+      refreshResult: {
+        status: "ok",
+        provider: "antigravity",
+        counts: { added: 0, changed: 0, removed: 0, unchanged: 1 },
+      },
+    });
+    expect(
+      cleared.status === "ok" && cleared.refreshResult?.status === "ok"
+        ? cleared.refreshResult.maskedByStaticOverride
+        : undefined,
+    ).toBeUndefined();
+
+    // Command & env MUST remain completely untouched!
+    expect(paseo.config.providers?.antigravity).toEqual({
+      command: ["node", "/opt/magpie/adapter.js"],
+      env: { MAGPIE_SECRET: "keep-intact" },
+      models: [],
+      additionalModels: [],
+    });
+
+    // Watcher resumes automatically and cached refresh result is preserved!
+    await flush(60);
+    expect(watches.activeCount()).toBe(1);
+    const resumedStatus = await coordinator.status(paseo.api);
+    expect(resumedStatus.providers.find((p) => p.provider === "antigravity")?.staticOverrideMasking).toBe(false);
+    expect(resumedStatus.lastResults?.antigravity?.kind).toBe("refresh");
+
+    // Calling clearOverride again is a no-op with written: false.
+    const secondClear = await coordinator.clearOverride(paseo.api, {
+      provider: "antigravity",
+      refresh: false,
+    });
+    expect(secondClear).toMatchObject({
+      status: "ok",
+      provider: "antigravity",
+      written: false,
+      clearedModelsCount: 0,
+      clearedAdditionalCount: 0,
+    });
+
+    await coordinator.dispose();
+  });
+
+  it("ignores idle discovery watch reattach events, refreshes on real watch file change, and schedules periodic refreshes", async () => {
+    const dir = await makeTempDir();
+    const magpieFile = join(dir, "magpie-settings.json");
+    await writeFile(magpieFile, JSON.stringify({ rev: 1 }));
+
+    const settings = new FakeSettingsStore({
+      autoRefreshEnabled: true,
+      defaultRefreshIntervalSec: 0,
+      providers: {
+        antigravity: { strategy: "discovery-refresh", enabled: true, watchPaths: [magpieFile] },
+      },
+    });
+    const paseo = new FakePaseo(
+      { providers: {} },
+      [{ provider: "antigravity", available: true }],
+    );
+    const watches = new FakeWatchHub();
+
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      watch: watches.watch,
+      home: () => dir,
+      platform: "linux",
+      env: {},
+      timings: {
+        debounceMs: 5,
+        stabilityCheckMs: 5,
+        retryDelaysMs: [10],
+        providerRefreshMs: 60_000,
+        providerRefreshRetryMs: [10],
+        refreshIntervalUnitMs: 1, // 60 sec * 1ms = 60ms for fast periodic test!
+        refreshStaggerMs: 0,
+      },
+    });
+
+    coordinator.start();
+    await flush(50);
+    expect(watches.activeCount()).toBe(1);
+    expect(paseo.refreshCalls).toHaveLength(0);
+
+    // Idle reattach trigger without file content/mtime change MUST NOT call providers.refresh!
+    watches.created[0]!.trigger();
+    await flush(50);
+    expect(paseo.refreshCalls).toHaveLength(0);
+
+    // Real file change MUST trigger debounced refresh!
+    await writeFile(magpieFile, JSON.stringify({ rev: 2, added: "new-model-entry" }));
+    watches.created[0]!.trigger();
+    await flush(80);
+    expect(paseo.refreshCalls).toEqual([["antigravity"]]);
+
+    // Enable periodic interval (60 units * 1ms = 60ms) -> schedules automatic periodic refresh.
+    settings.update({
+      autoRefreshEnabled: true,
+      defaultRefreshIntervalSec: 60,
+      providers: {
+        antigravity: { strategy: "discovery-refresh", enabled: true, watchPaths: [magpieFile] },
+      },
+    });
+    await flush(140);
+    expect(paseo.refreshCalls.length).toBeGreaterThanOrEqual(2);
+
+    const status = await coordinator.status(paseo.api);
+    expect(status.providers.find((p) => p.provider === "antigravity")?.runtime.nextRefreshAt).toBeDefined();
+
+    await coordinator.dispose();
+  });
+
+  it("does not block file-sync preview while a slow discovery-refresh is in flight", async () => {
+    const dir = await makeTempDir();
+    const claudeFile = join(dir, "claude.json");
+    await writeFile(claudeFile, JSON.stringify({ model: "c-fast" }));
+
+    const settings = new FakeSettingsStore({
+      autoSyncMode: "off",
+      autoRefreshEnabled: false,
+      providers: {
+        claude: { enabled: true, sourcePath: claudeFile },
+        antigravity: { enabled: true, strategy: "discovery-refresh" },
+      },
+    });
+    const paseo = new FakePaseo(
+      { providers: {} },
+      [
+        { provider: "claude", available: true },
+        { provider: "antigravity", available: true },
+      ],
+    );
+
+    let releaseRefresh!: () => void;
+    let refreshStarted!: () => void;
+    const refreshStartedPromise = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+    paseo.onRefresh = async () => {
+      refreshStarted();
+      await new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+    };
+
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      home: () => dir,
+      platform: "linux",
+      env: {},
+    });
+
+    const slowRefresh = coordinator.refresh(paseo.api, { provider: "antigravity" });
+    await refreshStartedPromise;
+
+    // Preview on claude must resolve immediately even while antigravity refresh is blocked!
+    const fastPreview = await coordinator.preview(paseo.api, { provider: "claude" });
+    expect(fastPreview.results[0]).toMatchObject({ status: "ok", provider: "claude" });
+
+    releaseRefresh();
+    const refreshResult = await slowRefresh;
+    expect(refreshResult.results[0]).toMatchObject({ status: "ok", provider: "antigravity" });
+
+    await coordinator.dispose();
+  });
+
   it("isolates host discovery failures into discoveryError without overwriting provider runtime phases", async () => {
     const dir = await makeTempDir();
     const claudeFile = join(dir, "claude.json");
@@ -374,7 +764,6 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     );
     await flush(20);
 
-    // Inject transient daemon discovery error.
     paseo.listAvailableError = new Error("daemon busy");
     await flush(70);
 
@@ -417,7 +806,6 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     const afterPreview = await coordinator.status(paseo.api);
     expect(afterPreview.lastResults?.claude?.kind).toBe("preview");
 
-    // Switching sourcePath while autoSyncMode is "off" must drop stale preview immediately.
     settings.update({
       autoSyncMode: "off",
       providers: {
@@ -427,7 +815,6 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     const afterPathChange = await coordinator.status(paseo.api);
     expect(afterPathChange.lastResults?.claude).toBeUndefined();
 
-    // Preview fileB, then disable claude -> must drop cached result too.
     await coordinator.preview(paseo.api, { provider: "claude" });
     expect((await coordinator.status(paseo.api)).lastResults?.claude).toBeDefined();
 
@@ -472,7 +859,6 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
       timings: { debounceMs: 5, stabilityCheckMs: 5, retryDelaysMs: [10], providerRefreshMs: 60_000, providerRefreshRetryMs: [10] },
     });
 
-    // Unexpected throw during manual sync must include path param on file_read_failed.
     const syncErr = await coordinator.sync(paseo.api, { provider: "claude" });
     expect(syncErr.results[0]).toEqual({
       status: "error",
@@ -481,7 +867,6 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     });
     await coordinator.dispose();
 
-    // Now test auto-sync reconciliation when Paseo externally disables a watched provider (no 1s spin loop!).
     backgroundConnections = 0;
     const watches2 = new FakeWatchHub();
     const coordinator2 = createSyncCoordinator({
@@ -503,14 +888,12 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     expect(watches2.activeCount()).toBe(1);
     const watcher = watches2.created[0]!;
 
-    // Externally disable claude in Paseo config, then trigger watch event.
     paseo.config = { providers: { claude: { enabled: false } } };
     await writeFile(claudeFile, JSON.stringify({ model: "c2" }));
     const beforeTrigger = backgroundConnections;
     watcher.trigger();
     await flush(120);
 
-    // Watcher must have been reconciled & closed after 1 check, NOT spinning every 10ms.
     expect(watcher.closed).toBe(true);
     expect(watches2.activeCount()).toBe(0);
     expect(backgroundConnections - beforeTrigger).toBeLessThanOrEqual(2);

@@ -2,13 +2,20 @@ import { defineRpc, defineSubscription, type RpcOutput, type SubscriptionEvent }
 import { z } from "zod";
 import { DiagnosticSchema } from "./diagnostics";
 import { DiffCountsSchema, PreviewModelSchema } from "./model";
-import { AUTO_SYNC_MODES, providerIdSchema, sourceFormatIdSchema } from "./settings";
+import {
+  AUTO_SYNC_MODES,
+  CATALOG_STRATEGIES,
+  providerIdSchema,
+  sourceFormatIdSchema,
+} from "./settings";
 
 export const RUNTIME_PHASES = [
   "idle",
   "waiting",
   "checking",
+  "refreshing",
   "synced",
+  "refreshed",
   "preview",
   "error",
   "paused",
@@ -17,6 +24,9 @@ export type RuntimePhase = (typeof RUNTIME_PHASES)[number];
 
 export const HOST_PLATFORMS = ["win32", "darwin", "linux", "other"] as const;
 export type HostPlatform = (typeof HOST_PLATFORMS)[number];
+
+export const REFRESH_TRIGGERS = ["manual", "watch", "schedule", "clear-override"] as const;
+export type RefreshTrigger = (typeof REFRESH_TRIGGERS)[number];
 
 export const SourceFormatDescriptorSchema = z.object({
   id: sourceFormatIdSchema,
@@ -33,6 +43,9 @@ export const RuntimeStatusSchema = z.object({
   sources: z.array(z.string()),
   lastCheckedAt: z.string().optional(),
   lastSyncedAt: z.string().optional(),
+  lastRefreshedAt: z.string().optional(),
+  nextRefreshAt: z.string().optional(),
+  paseoFetchedAt: z.string().optional(),
   counts: DiffCountsSchema.optional(),
   diagnostic: DiagnosticSchema.optional(),
 });
@@ -46,11 +59,23 @@ export const ProviderBindingStatusSchema = z.object({
   availableInPaseo: z.boolean(),
   disabledInPaseo: z.boolean(),
   order: z.number().optional(),
+  strategy: z.enum(CATALOG_STRATEGIES),
+  defaultStrategy: z.enum(CATALOG_STRATEGIES),
+  strategyOrigin: z.enum(["override", "auto"]),
   sourceFormat: sourceFormatIdSchema.optional(),
   sourceFormatOrigin: z.enum(["override", "auto", "none"]),
   sourceOrigin: z.enum(["provider", "daemon", "default", "override", "unresolved", "none"]),
   sourceDiagnostic: DiagnosticSchema.optional(),
   syncable: z.boolean(),
+  refreshable: z.boolean(),
+  staticOverrideMasking: z.boolean(),
+  staticOverrideModelsCount: z.number().int().nonnegative(),
+  staticOverrideAdditionalCount: z.number().int().nonnegative(),
+  refreshIntervalSec: z.number().int().nonnegative(),
+  refreshIntervalOrigin: z.enum(["override", "global"]),
+  watchPaths: z.array(z.string()),
+  watchPathsOrigin: z.enum(["override", "default", "none"]),
+  watchDiagnostic: DiagnosticSchema.optional(),
   defaultEnabled: z.boolean(),
   enabled: z.boolean(),
   runtime: RuntimeStatusSchema,
@@ -73,6 +98,18 @@ export const SyncOkSchema = PreviewOkSchema.extend({
   written: z.boolean(),
 });
 export type SyncOkResult = z.output<typeof SyncOkSchema>;
+
+export const RefreshOkSchema = z.object({
+  status: z.literal("ok"),
+  provider: providerIdSchema,
+  models: z.array(PreviewModelSchema),
+  counts: DiffCountsSchema,
+  reordered: z.boolean().optional(),
+  fetchedAt: z.string().optional(),
+  maskedByStaticOverride: z.boolean().optional(),
+  triggeredBy: z.enum(REFRESH_TRIGGERS).optional(),
+});
+export type RefreshOkResult = z.output<typeof RefreshOkSchema>;
 
 export const SkippedResultSchema = z.object({
   status: z.literal("skipped"),
@@ -102,17 +139,55 @@ export const SyncProviderResultSchema = z.discriminatedUnion("status", [
 ]);
 export type SyncProviderResult = z.output<typeof SyncProviderResultSchema>;
 
-export const CachedProviderResultSchema = z.object({
-  kind: z.enum(["preview", "sync"]),
-  at: z.string(),
-  result: z.union([SyncProviderResultSchema, PreviewProviderResultSchema]),
+export const RefreshProviderResultSchema = z.discriminatedUnion("status", [
+  RefreshOkSchema,
+  SkippedResultSchema,
+  ErrorResultSchema,
+]);
+export type RefreshProviderResult = z.output<typeof RefreshProviderResultSchema>;
+
+export const ClearOverrideOkSchema = z.object({
+  status: z.literal("ok"),
+  provider: providerIdSchema,
+  clearedModelsCount: z.number().int().nonnegative(),
+  clearedAdditionalCount: z.number().int().nonnegative(),
+  written: z.boolean(),
+  refreshResult: RefreshProviderResultSchema.optional(),
 });
+export type ClearOverrideOkResult = z.output<typeof ClearOverrideOkSchema>;
+
+export const ClearOverrideResultSchema = z.discriminatedUnion("status", [
+  ClearOverrideOkSchema,
+  SkippedResultSchema,
+  ErrorResultSchema,
+]);
+export type ClearOverrideResult = z.output<typeof ClearOverrideResultSchema>;
+
+export const CachedProviderResultSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("preview"),
+    at: z.string(),
+    result: PreviewProviderResultSchema,
+  }),
+  z.object({
+    kind: z.literal("sync"),
+    at: z.string(),
+    result: SyncProviderResultSchema,
+  }),
+  z.object({
+    kind: z.literal("refresh"),
+    at: z.string(),
+    result: RefreshProviderResultSchema,
+  }),
+]);
 export type CachedProviderResult = z.output<typeof CachedProviderResultSchema>;
 
 export const StatusSnapshotSchema = z.object({
   version: z.string(),
   platform: z.enum(HOST_PLATFORMS),
   autoSyncMode: z.enum(AUTO_SYNC_MODES),
+  autoRefreshEnabled: z.boolean(),
+  defaultRefreshIntervalSec: z.number().int().nonnegative(),
   catalogVersion: z.number().int().nonnegative(),
   settingsError: DiagnosticSchema.optional(),
   discoveryError: DiagnosticSchema.optional(),
@@ -121,7 +196,7 @@ export const StatusSnapshotSchema = z.object({
   lastResults: z.record(providerIdSchema, CachedProviderResultSchema).optional(),
 });
 
-/** Reports live status, bound formats, and cached diff summaries. Read-only. */
+/** Reports live status, strategies, bound formats, and cached diff summaries. Read-only. */
 export const statusRpc = defineRpc({
   name: "model-sync.status",
   input: z.object({}),
@@ -135,7 +210,7 @@ export const statusSubscription = defineSubscription({
   event: StatusSnapshotSchema,
 });
 
-/** Computes a read-only preview for one or all enabled syncable providers. */
+/** Computes a read-only preview for one or all enabled file-sync providers. */
 export const previewRpc = defineRpc({
   name: "model-sync.preview",
   input: z.object({
@@ -159,7 +234,30 @@ export const syncRpc = defineRpc({
   }),
 });
 
+/** Triggers Paseo's dynamic discovery refresh for one or all enabled discovery-refresh providers. */
+export const refreshRpc = defineRpc({
+  name: "model-sync.refresh",
+  input: z.object({
+    provider: providerIdSchema.optional(),
+  }),
+  output: z.object({
+    results: z.array(RefreshProviderResultSchema),
+  }),
+});
+
+/** Clears static `models` and `additionalModels` overrides (leaving `command` and `env` intact) and optionally refreshes discovery. */
+export const clearOverrideRpc = defineRpc({
+  name: "model-sync.clear-override",
+  input: z.object({
+    provider: providerIdSchema,
+    refresh: z.boolean().optional(),
+  }),
+  output: ClearOverrideResultSchema,
+});
+
 export type StatusOutput = RpcOutput<typeof statusRpc>;
 export type StatusSnapshot = SubscriptionEvent<typeof statusSubscription>;
 export type PreviewOutput = RpcOutput<typeof previewRpc>;
 export type SyncOutput = RpcOutput<typeof syncRpc>;
+export type RefreshOutput = RpcOutput<typeof refreshRpc>;
+export type ClearOverrideOutput = RpcOutput<typeof clearOverrideRpc>;

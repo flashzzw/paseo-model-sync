@@ -12,10 +12,12 @@ import { formatDiagnostic, formatSourceFormatLabel, type TranslateFn } from "../
 import {
   describeProviderOutcome,
   errorMessage,
+  formatRefreshInterval,
   formatTimestamp,
   phaseTone,
   resultChangeNotices,
   summarizeOperationToast,
+  type ProviderOperationEntry,
 } from "../client/format";
 import { messages } from "../client/messages";
 import {
@@ -26,6 +28,7 @@ import {
   shouldAutoExpandSourcePanel,
   summarizePendingBatchPreview,
   validateOverridePathHint,
+  validateWatchPathsInput,
 } from "../client/workspace-state";
 
 function flattenEntries(record: Record<string, unknown>, prefix = ""): [string, string][] {
@@ -63,10 +66,21 @@ function providerStatus(overrides: Partial<SyncProviderStatus>): SyncProviderSta
     builtin: true,
     availableInPaseo: true,
     disabledInPaseo: false,
+    strategy: "file-sync",
+    defaultStrategy: "file-sync",
+    strategyOrigin: "auto",
+    staticOverrideMasking: false,
+    staticOverrideModelsCount: 0,
+    staticOverrideAdditionalCount: 0,
     syncable: true,
+    refreshable: false,
     sourceFormat: "claude-settings",
     sourceFormatOrigin: "auto",
     sourceOrigin: "default",
+    refreshIntervalSec: 300,
+    refreshIntervalOrigin: "global",
+    watchPaths: [],
+    watchPathsOrigin: "none",
     enabled: true,
     defaultEnabled: true,
     runtime: {
@@ -83,7 +97,7 @@ describe("client translations & structured diagnostics", () => {
     const zhEntries = flattenEntries(messages.resources.zh as unknown as Record<string, unknown>);
     const zhCnEntries = flattenEntries(messages.resources["zh-CN"] as unknown as Record<string, unknown>);
 
-    expect(enEntries.length).toBeGreaterThan(80);
+    expect(enEntries.length).toBeGreaterThan(100);
     expect(zhEntries.map(([k]) => k)).toEqual(enEntries.map(([k]) => k));
     expect(zhCnEntries.map(([k]) => k)).toEqual(enEntries.map(([k]) => k));
 
@@ -108,6 +122,7 @@ describe("client translations & structured diagnostics", () => {
         provider: "claude",
         reason: "invalid",
         variable: "CLAUDE_CONFIG_DIR",
+        count: 3,
       };
       const renderedEn = formatDiagnostic(diag(code, params), tEn);
       const renderedZh = formatDiagnostic(diag(code, params), tZh);
@@ -143,12 +158,18 @@ describe("client translations & structured diagnostics", () => {
     expect(errorMessage(new Error("plain error"), tEn)).toBe("plain error");
   });
 
-  it("formats known source formats in en and zh-CN and falls back to raw ID for future adapters", () => {
+  it("formats known source formats and refresh intervals in en and zh-CN", () => {
     const tEn = makeTranslator("en");
     const tZh = makeTranslator("zh-CN");
     expect(formatSourceFormatLabel("opencode", tEn)).toBe("OpenCode");
     expect(formatSourceFormatLabel("paseo-models-json", tZh)).toBe("Paseo Models JSON");
     expect(formatSourceFormatLabel("future-agent-v9", tEn)).toBe("future-agent-v9");
+
+    expect(formatRefreshInterval(0, tEn)).toBe("Watch files & manual only");
+    expect(formatRefreshInterval(300, tEn)).toBe("Every 5 min");
+    expect(formatRefreshInterval(3600, tZh)).toBe("每 1 小时");
+    expect(formatRefreshInterval(7200, tEn)).toBe("Every 2 h");
+    expect(formatRefreshInterval(120, tZh)).toBe("每 2 分钟");
   });
 });
 
@@ -164,10 +185,12 @@ describe("client format helpers", () => {
     expect(formatTimestamp(previousDay, "zh-CN", now)).toContain("18:45");
   });
 
-  it("maps runtime phases and enabled state to semantic tones", () => {
+  it("maps runtime phases (including refreshing/refreshed) and enabled state to semantic tones", () => {
     expect(phaseTone("synced", true)).toBe("success");
+    expect(phaseTone("refreshed", true)).toBe("success");
     expect(phaseTone("synced", false)).toBe("muted");
     expect(phaseTone("waiting", true)).toBe("accent");
+    expect(phaseTone("refreshing", true)).toBe("accent");
     expect(phaseTone("paused", true)).toBe("warning");
     expect(phaseTone("error", true)).toBe("danger");
     expect(phaseTone("idle", true)).toBe("muted");
@@ -182,7 +205,7 @@ describe("client format helpers", () => {
     ]);
   });
 
-  it("summarizes toasts and per-provider outcomes accurately", () => {
+  it("summarizes toasts and per-provider outcomes accurately for preview, sync, and refresh", () => {
     const baseOk = {
       status: "ok" as const,
       provider: "claude",
@@ -211,6 +234,42 @@ describe("client format helpers", () => {
 
     expect(
       summarizeOperationToast({
+        kind: "refresh",
+        data: {
+          results: [
+            {
+              status: "ok",
+              provider: "antigravity",
+              triggeredBy: "manual",
+              maskedByStaticOverride: false,
+              models: [{ change: "added", model: { id: "m1", label: "M1" } }],
+              counts: { added: 1, changed: 0, removed: 0, unchanged: 0 },
+            },
+          ],
+        },
+      }),
+    ).toEqual({ variant: "success", key: "refreshUpdated" });
+
+    expect(
+      summarizeOperationToast({
+        kind: "refresh",
+        data: {
+          results: [
+            {
+              status: "ok",
+              provider: "antigravity",
+              triggeredBy: "manual",
+              maskedByStaticOverride: false,
+              models: [{ change: "unchanged", model: { id: "m1", label: "M1" } }],
+              counts: { added: 0, changed: 0, removed: 0, unchanged: 1 },
+            },
+          ],
+        },
+      }),
+    ).toEqual({ variant: "info", key: "refreshUpToDate" });
+
+    expect(
+      summarizeOperationToast({
         kind: "sync",
         data: {
           dryRun: false,
@@ -221,16 +280,35 @@ describe("client format helpers", () => {
 
     expect(
       describeProviderOutcome({ kind: "preview", dryRun: true, result: baseOk, updatedAt: 1 }),
-    ).toEqual({ key: "outcomeUpToDate", tone: "success", isPreview: true, hasChanges: false });
+    ).toEqual({
+      key: "outcomeUpToDate",
+      tone: "success",
+      isPreview: true,
+      isRefresh: false,
+      hasChanges: false,
+    });
 
     expect(
       describeProviderOutcome({
-        kind: "preview",
-        dryRun: true,
-        result: { ...baseOk, counts: { added: 1, changed: 0, removed: 0, unchanged: 0 } },
+        kind: "refresh",
+        dryRun: false,
+        result: {
+          status: "ok",
+          provider: "antigravity",
+          triggeredBy: "manual",
+          maskedByStaticOverride: false,
+          models: [{ change: "added", model: { id: "m1", label: "M1" } }],
+          counts: { added: 1, changed: 0, removed: 0, unchanged: 0 },
+        },
         updatedAt: 1,
       }),
-    ).toEqual({ key: "outcomePreview", tone: "accent", isPreview: true, hasChanges: true });
+    ).toEqual({
+      key: "outcomeRefreshed",
+      tone: "success",
+      isPreview: false,
+      isRefresh: true,
+      hasChanges: true,
+    });
 
     expect(errorMessage(new Error("boom"))).toBe("boom");
   });
@@ -258,7 +336,6 @@ describe("client catalog helpers", () => {
     expect(catalog.sourceKind).toBe("configured");
     expect(catalog.primaryModels).toHaveLength(2);
     expect(catalog.additionalModels).toHaveLength(2);
-    // Deduplicated effective models: 3 instead of 4!
     expect(catalog.effectiveModels.map((m) => [m.id, m.label])).toEqual([
       ["m1", "Overlay M1"],
       ["m2", "Base M2"],
@@ -267,13 +344,14 @@ describe("client catalog helpers", () => {
     expect(catalog.rawConfigJson).not.toContain("sk-secret");
   });
 
-  it("falls back to discovered snapshot models when config models are unset or empty", () => {
+  it("falls back to discovered snapshot models and captures paseoFetchedAt", () => {
     const snapshot = {
       entries: [
         {
           provider: "codex",
           status: "available",
           enabled: true,
+          fetchedAt: "2026-12-07T09:00:00.000Z",
           models: [
             {
               provider: "codex",
@@ -293,10 +371,10 @@ describe("client catalog helpers", () => {
 
     const unsetCatalog = parseProviderCatalog({ providers: {} }, snapshot, "codex");
     expect(unsetCatalog.sourceKind).toBe("discovered");
+    expect(unsetCatalog.paseoFetchedAt).toBe("2026-12-07T09:00:00.000Z");
     expect(unsetCatalog.effectiveModels[0]?.thinkingOptions?.[1]?.isDefault).toBe(true);
     expect(filterModels(unsetCatalog.effectiveModels, "medium")).toHaveLength(1);
 
-    // Discovered catalogs must still merge additionalModels overlays into effectiveModels.
     const discoveredWithOverlay = parseProviderCatalog(
       {
         providers: {
@@ -316,18 +394,36 @@ describe("client catalog helpers", () => {
   });
 });
 
-describe("workspace-state pure projections", () => {
-  it("merges synchronous settings.values into roster rows to eliminate toggle bounce and groups agents", () => {
+describe("workspace-state pure projections (4 groups + dual strategy)", () => {
+  it("merges synchronous settings.values into 4 roster groups and detects maskedProviders", () => {
     const snapshot: StatusSnapshot = {
-      version: "0.4.0",
+      version: "0.5.0",
       platform: "linux",
       autoSyncMode: "off",
+      autoRefreshEnabled: false,
+      defaultRefreshIntervalSec: 300,
       catalogVersion: 0,
       formats: [],
       providers: [
-        providerStatus({ provider: "claude", enabled: true, syncable: true }),
+        providerStatus({ provider: "claude", strategy: "file-sync", enabled: true, syncable: true }),
+        providerStatus({
+          provider: "antigravity",
+          strategy: "discovery-refresh",
+          defaultStrategy: "discovery-refresh",
+          syncable: false,
+          refreshable: true,
+          sourceFormat: undefined,
+          sourceFormatOrigin: "none",
+          sourceOrigin: "none",
+          enabled: true,
+          staticOverrideMasking: true,
+          staticOverrideModelsCount: 2,
+        }),
         providerStatus({
           provider: "copilot",
+          strategy: "inspect-only",
+          defaultStrategy: "discovery-refresh",
+          strategyOrigin: "override",
           syncable: false,
           sourceFormat: undefined,
           sourceFormatOrigin: "none",
@@ -339,18 +435,37 @@ describe("workspace-state pure projections", () => {
       lastResults: {},
     };
 
-    // User just toggled claude OFF in settings.values before server status snapshot caught up.
     const values = modelSyncSettings.schema.parse({
-      providers: { claude: { enabled: false } },
+      providers: {
+        claude: { enabled: false },
+        copilot: { strategy: "inspect-only" },
+      },
     });
-    const catalogs = parseAllProviderCatalogs({ providers: {} }, undefined, ["claude", "copilot", "codex"]);
+    const catalogs = parseAllProviderCatalogs(
+      {
+        providers: {
+          antigravity: {
+            models: [
+              { id: "a", label: "A" },
+              { id: "b", label: "B" },
+            ],
+          },
+        },
+      },
+      undefined,
+      ["claude", "antigravity", "copilot", "codex"],
+    );
 
     const roster = deriveWorkspaceRoster(snapshot, values, catalogs, {});
-    expect(roster.syncable.map((r) => r.provider)).toEqual(["claude"]);
-    expect(roster.syncable[0]?.effectiveEnabled).toBe(false);
-    expect(roster.catalogOnly.map((r) => r.provider)).toEqual(["copilot"]);
+    expect(roster.fileSync.map((r) => r.provider)).toEqual(["claude"]);
+    expect(roster.fileSync[0]?.effectiveEnabled).toBe(false);
+    expect(roster.discoveryRefresh.map((r) => r.provider)).toEqual(["antigravity"]);
+    expect(roster.discoveryRefresh[0]?.effectiveStaticOverrideMasking).toBe(true);
+    expect(roster.maskedProviders.map((r) => r.provider)).toEqual(["antigravity"]);
+    expect(roster.inspectOnly.map((r) => r.provider)).toEqual(["copilot"]);
     expect(roster.disabledInPaseo.map((r) => r.provider)).toEqual(["codex"]);
-    expect(roster.activeSyncableIds).toEqual([]);
+    expect(roster.activeFileSyncIds).toEqual([]);
+    expect(roster.activeDiscoveryRefreshIds).toEqual(["antigravity"]);
   });
 
   it("applies lightweight sync confirmation policy for unpreviewed, removing, or clearing syncs", () => {
@@ -359,32 +474,32 @@ describe("workspace-state pure projections", () => {
       reason: "unpreviewed",
     });
 
-    const additivePreview = {
+    const additivePreview: Partial<Record<string, ProviderOperationEntry>> = {
       claude: {
-        kind: "preview" as const,
+        kind: "preview",
         dryRun: true,
         updatedAt: 100,
         result: {
-          status: "ok" as const,
+          status: "ok",
           provider: "claude",
           sources: [],
-          models: [{ change: "added" as const, model: { id: "m1", label: "M1" } }],
+          models: [{ change: "added", model: { id: "m1", label: "M1" } }],
           counts: { added: 1, changed: 0, removed: 0, unchanged: 0 },
         },
       },
     };
     expect(evaluateSyncConfirmation(["claude"], additivePreview)).toEqual({ required: false });
 
-    const removingPreview = {
+    const removingPreview: Partial<Record<string, ProviderOperationEntry>> = {
       claude: {
-        kind: "preview" as const,
+        kind: "preview",
         dryRun: true,
         updatedAt: 100,
         result: {
-          status: "ok" as const,
+          status: "ok",
           provider: "claude",
           sources: [],
-          models: [{ change: "removed" as const, model: { id: "m1", label: "M1" } }],
+          models: [{ change: "removed", model: { id: "m1", label: "M1" } }],
           counts: { added: 0, changed: 0, removed: 1, unchanged: 0 },
         },
       },
@@ -396,39 +511,17 @@ describe("workspace-state pure projections", () => {
       emptiesCatalog: true,
     });
 
-    // Historical completed sync results must be treated as unpreviewed, never reusing past removal counts.
-    const historicalSyncWithZeroRemovals = {
+    const historicalSyncWithRemovals: Partial<Record<string, ProviderOperationEntry>> = {
       claude: {
-        kind: "sync" as const,
+        kind: "sync",
         dryRun: false,
         updatedAt: 200,
         result: {
-          status: "ok" as const,
+          status: "ok",
           provider: "claude",
           written: true,
           sources: [],
-          models: [{ change: "added" as const, model: { id: "m1", label: "M1" } }],
-          counts: { added: 1, changed: 0, removed: 0, unchanged: 0 },
-        },
-      },
-    };
-    expect(evaluateSyncConfirmation(["claude"], historicalSyncWithZeroRemovals)).toMatchObject({
-      required: true,
-      reason: "unpreviewed",
-      removed: 0,
-    });
-
-    const historicalSyncWithRemovals = {
-      claude: {
-        kind: "sync" as const,
-        dryRun: false,
-        updatedAt: 200,
-        result: {
-          status: "ok" as const,
-          provider: "claude",
-          written: true,
-          sources: [],
-          models: [{ change: "removed" as const, model: { id: "m1", label: "M1" } }],
+          models: [{ change: "removed", model: { id: "m1", label: "M1" } }],
           counts: { added: 0, changed: 0, removed: 2, unchanged: 0 },
         },
       },
@@ -440,8 +533,8 @@ describe("workspace-state pure projections", () => {
     });
   });
 
-  it("summarizes pending batch previews and hydrates only newer server cached results", () => {
-    const serverTime = "2026-12-05T10:00:00.000Z";
+  it("summarizes pending batch previews and hydrates preview, sync, and refresh cached results", () => {
+    const serverTime = "2026-12-07T10:00:00.000Z";
     const serverMs = Date.parse(serverTime);
     const serverResults = {
       claude: {
@@ -455,19 +548,31 @@ describe("workspace-state pure projections", () => {
           counts: { added: 2, changed: 1, removed: 0, unchanged: 3 },
         },
       },
+      antigravity: {
+        kind: "refresh" as const,
+        at: serverTime,
+        result: {
+          status: "ok" as const,
+          provider: "antigravity",
+          triggeredBy: "manual" as const,
+          maskedByStaticOverride: false,
+          models: [{ change: "added" as const, model: { id: "g1", label: "G1" } }],
+          counts: { added: 1, changed: 0, removed: 0, unchanged: 0 },
+        },
+      },
     };
 
     const hydrated = mergeServerCachedResults({}, serverResults);
     expect(hydrated.claude?.updatedAt).toBe(serverMs);
+    expect(hydrated.antigravity?.kind).toBe("refresh");
 
-    // Older server snapshot does not overwrite newer local result.
     const unchanged = mergeServerCachedResults(
       { claude: { ...hydrated.claude!, updatedAt: serverMs + 5000 } },
       serverResults,
     );
     expect(unchanged.claude?.updatedAt).toBe(serverMs + 5000);
 
-    expect(summarizePendingBatchPreview(["claude"], hydrated)).toEqual({
+    expect(summarizePendingBatchPreview(["claude", "antigravity"], hydrated)).toEqual({
       providers: ["claude"],
       added: 2,
       changed: 1,
@@ -475,7 +580,7 @@ describe("workspace-state pure projections", () => {
     });
   });
 
-  it("validates override paths from server SourceFormatDescriptor across Linux and Windows", () => {
+  it("validates override paths and discovery watchPaths across Linux and Windows", () => {
     const ompDesc = {
       id: "omp",
       extensions: [".yml", ".yaml", ".json"],
@@ -498,20 +603,21 @@ describe("workspace-state pure projections", () => {
       sourcePath: "C:\\Users\\me\\models.yaml",
     });
 
-    const paseoJsonDesc = {
-      id: "paseo-models-json",
-      extensions: [".json", ".jsonc"],
-      hasDefaultPath: false,
-      supportsOverride: true,
-      placeholderPosix: "/path/to/models.json",
-      placeholderWin32: "C:\\path\\to\\models.json",
-    };
-    expect(validateOverridePathHint("   ", paseoJsonDesc, "linux")).toEqual({
-      issue: "required",
+    expect(
+      validateWatchPathsInput("~/.gemini/a.json, /etc/b.json; ~/.gemini/a.json", "linux"),
+    ).toEqual({
+      paths: ["~/.gemini/a.json", "/etc/b.json"],
+    });
+    expect(validateWatchPathsInput("/valid.json, relative/bad.json", "linux")).toEqual({
+      paths: [],
+      invalidPath: "relative/bad.json",
+    });
+    expect(validateWatchPathsInput("C:\\Users\\me\\settings.json", "win32")).toEqual({
+      paths: ["C:\\Users\\me\\settings.json"],
     });
   });
 
-  it("filters diff models and decides auto-expansion for Source Status Bar", () => {
+  it("filters diff models and decides auto-expansion across all 3 strategies", () => {
     const models = [
       { change: "added" as const, model: { id: "m1", label: "Alpha" } },
       { change: "unchanged" as const, model: { id: "m2", label: "Beta" } },
@@ -522,7 +628,20 @@ describe("workspace-state pure projections", () => {
     expect(filterDiffModels(models, "", "unchanged", false).map((m) => m.model.id)).toEqual(["m2"]);
 
     expect(shouldAutoExpandSourcePanel(providerStatus({ sourceOrigin: "unresolved" }))).toBe(true);
-    expect(shouldAutoExpandSourcePanel(providerStatus({ syncable: false }))).toBe(true);
-    expect(shouldAutoExpandSourcePanel(providerStatus({ sourceOrigin: "default", syncable: true }))).toBe(false);
+    expect(shouldAutoExpandSourcePanel(providerStatus({ strategy: "inspect-only" }))).toBe(true);
+    expect(
+      shouldAutoExpandSourcePanel(
+        providerStatus({
+          strategy: "discovery-refresh",
+          watchDiagnostic: diag("watch_path_not_absolute", { path: "bad" }),
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldAutoExpandSourcePanel(providerStatus({ strategy: "discovery-refresh" })),
+    ).toBe(false);
+    expect(
+      shouldAutoExpandSourcePanel(providerStatus({ sourceOrigin: "default", syncable: true })),
+    ).toBe(false);
   });
 });

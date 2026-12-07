@@ -11,21 +11,29 @@ import {
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { HostPlatform, SourceFormatDescriptor } from "../../shared/rpc";
-import type { SourceFormatId } from "../../shared/settings";
+import type { CatalogStrategy, SourceFormatId } from "../../shared/settings";
 import { formatDiagnostic, formatSourceFormatLabel, type TranslateFn } from "../diagnostics";
-import { describeProviderOutcome, formatTimestamp, type StatusTone } from "../format";
+import {
+  describeProviderOutcome,
+  formatRefreshInterval,
+  formatTimestamp,
+  type StatusTone,
+} from "../format";
 import { messages } from "../messages";
 import type { InspectorTab, PendingSyncConfirmation, ProviderSourcePatch } from "../use-model-sync";
 import {
   resolveProviderLabel,
   shouldAutoExpandSourcePanel,
   validateOverridePathHint,
+  validateWatchPathsInput,
   type ProviderRowViewModel,
 } from "../workspace-state";
 import { CurrentCatalogView, DiffResultView } from "./model-list";
 import { ActionButton, Badge, Callout, MONOSPACE_FONT, StatusDot } from "./ui";
 
-const AUTO_FORMAT_VALUE = "__auto__";
+const AUTO_VALUE = "__auto__";
+const FOLLOW_GLOBAL_INTERVAL = "__global__";
+const REFRESH_INTERVAL_PRESETS = [0, 60, 300, 900, 1800, 3600] as const;
 
 function SubTab({
   label,
@@ -74,10 +82,11 @@ function SubTab({
   );
 }
 
-function SourceStatusBar({
+function StrategyConfigBar({
   row,
   formats,
   platform,
+  defaultRefreshIntervalSec,
   saving,
   disabled,
   onSaveSource,
@@ -87,6 +96,7 @@ function SourceStatusBar({
   row: ProviderRowViewModel;
   formats: readonly SourceFormatDescriptor[];
   platform: HostPlatform;
+  defaultRefreshIntervalSec: number;
   saving: boolean;
   disabled: boolean;
   onSaveSource: (patch: ProviderSourcePatch) => Promise<boolean>;
@@ -96,45 +106,78 @@ function SourceStatusBar({
   const { t } = useTranslation(messages);
   const translate = t as TranslateFn;
 
-  const autoOpen = shouldAutoExpandSourcePanel(row.status);
-  const [expanded, setExpanded] = useState(autoOpen);
-  const [draftFormat, setDraftFormat] = useState<string>(
+  const currentStrategyValue =
+    row.status.strategyOrigin === "override" ||
+    row.effectiveStrategy !== row.status.defaultStrategy
+      ? row.effectiveStrategy
+      : AUTO_VALUE;
+  const currentFormatValue =
     row.status.sourceFormatOrigin === "override" && row.effectiveSourceFormat
       ? row.effectiveSourceFormat
-      : AUTO_FORMAT_VALUE,
-  );
-  const [draftPath, setDraftPath] = useState(row.effectiveSourcePath ?? "");
+      : AUTO_VALUE;
+  const currentPathValue = row.effectiveSourcePath?.trim() ?? "";
+  const currentIntervalValue =
+    row.status.refreshIntervalOrigin === "override"
+      ? String(row.effectiveRefreshIntervalSec)
+      : FOLLOW_GLOBAL_INTERVAL;
+  const currentWatchPathsText =
+    row.effectiveWatchPathsOverride !== undefined
+      ? row.effectiveWatchPathsOverride.join(", ")
+      : "";
+
+  const [expanded, setExpanded] = useState(shouldAutoExpandSourcePanel(row.status));
+  const [draftStrategy, setDraftStrategy] = useState<string>(currentStrategyValue);
+  const [draftFormat, setDraftFormat] = useState<string>(currentFormatValue);
+  const [draftPath, setDraftPath] = useState(currentPathValue);
+  const [draftInterval, setDraftInterval] = useState<string>(currentIntervalValue);
+  const [draftWatchPaths, setDraftWatchPaths] = useState<string>(currentWatchPathsText);
   const [inputResetCount, setInputResetCount] = useState(0);
 
-  // Sync draft state when opening a different provider or after reset.
+  // Sync draft state when opening a different provider or after saving/resetting.
   useEffect(() => {
     setExpanded(shouldAutoExpandSourcePanel(row.status));
-    setDraftFormat(
-      row.status.sourceFormatOrigin === "override" && row.effectiveSourceFormat
-        ? row.effectiveSourceFormat
-        : AUTO_FORMAT_VALUE,
-    );
-    setDraftPath(row.effectiveSourcePath ?? "");
+    setDraftStrategy(currentStrategyValue);
+    setDraftFormat(currentFormatValue);
+    setDraftPath(currentPathValue);
+    setDraftInterval(currentIntervalValue);
+    setDraftWatchPaths(currentWatchPathsText);
     setInputResetCount((count) => count + 1);
   }, [
     row.provider,
-    row.status.sourceFormatOrigin,
-    row.effectiveSourceFormat,
-    row.effectiveSourcePath,
+    currentStrategyValue,
+    currentFormatValue,
+    currentPathValue,
+    currentIntervalValue,
+    currentWatchPathsText,
   ]);
+
+  const effectiveDraftStrategy: CatalogStrategy =
+    draftStrategy === AUTO_VALUE ? row.status.defaultStrategy : (draftStrategy as CatalogStrategy);
 
   const autoFormatId: SourceFormatId | undefined =
     row.status.sourceFormatOrigin === "auto" ? row.status.sourceFormat : undefined;
   const effectiveFormatId: SourceFormatId | undefined =
-    draftFormat === AUTO_FORMAT_VALUE ? autoFormatId : draftFormat;
+    draftFormat === AUTO_VALUE ? autoFormatId : draftFormat;
   const activeDescriptor = formats.find((item) => item.id === effectiveFormatId);
-  const pathValidation = validateOverridePathHint(draftPath, activeDescriptor, platform);
+  const pathValidation =
+    effectiveDraftStrategy === "file-sync"
+      ? validateOverridePathHint(draftPath, activeDescriptor, platform)
+      : {};
+
+  const watchPathsValidation =
+    effectiveDraftStrategy === "discovery-refresh" && draftWatchPaths.trim().length > 0
+      ? validateWatchPathsInput(draftWatchPaths, platform)
+      : { paths: [] as string[] };
 
   const extensionsText = activeDescriptor?.extensions.join(" / ") ?? ".json";
   const pathPlaceholder =
     platform === "win32"
       ? activeDescriptor?.placeholderWin32 ?? "C:\\path\\to\\models.json"
       : activeDescriptor?.placeholderPosix ?? "/path/to/models.json";
+  const watchPlaceholder =
+    platform === "win32"
+      ? "C:\\path\\to\\settings.json, ~\\.paseo\\plugin-data\\..."
+      : "/path/to/settings.json, ~/.paseo/plugin-data/...";
 
   const pathError =
     pathValidation.issue === "required"
@@ -145,35 +188,80 @@ function SourceStatusBar({
           ? t("detail.sourcePathFormatError", { extensions: extensionsText })
           : undefined;
 
-  const currentFormatValue =
-    row.status.sourceFormatOrigin === "override" && row.effectiveSourceFormat
-      ? row.effectiveSourceFormat
-      : AUTO_FORMAT_VALUE;
-  const currentPathValue = row.effectiveSourcePath?.trim() ?? "";
-  const effectiveDraftPath = effectiveFormatId ? draftPath.trim() : "";
-  const draftChanged =
-    draftFormat !== currentFormatValue || effectiveDraftPath !== currentPathValue;
-  const hasOverride =
-    row.status.sourceFormatOrigin === "override" || Boolean(row.effectiveSourcePath);
+  const watchPathsError = watchPathsValidation.invalidPath
+    ? t("detail.watchPathsInvalidError", { path: watchPathsValidation.invalidPath })
+    : undefined;
 
+  const effectiveDraftPath =
+    effectiveDraftStrategy === "file-sync" && effectiveFormatId ? draftPath.trim() : "";
+
+  const strategyChanged = draftStrategy !== currentStrategyValue;
+  const fileSyncChanged =
+    effectiveDraftStrategy === "file-sync" &&
+    (draftFormat !== currentFormatValue || effectiveDraftPath !== currentPathValue);
+  const discoveryChanged =
+    effectiveDraftStrategy === "discovery-refresh" &&
+    (draftInterval !== currentIntervalValue || draftWatchPaths.trim() !== currentWatchPathsText);
+  const draftChanged = strategyChanged || fileSyncChanged || discoveryChanged;
+
+  const hasValidationError =
+    pathValidation.issue !== undefined || watchPathsValidation.invalidPath !== undefined;
+
+  const hasOverride =
+    row.status.strategyOrigin === "override" ||
+    row.status.sourceFormatOrigin === "override" ||
+    Boolean(row.effectiveSourcePath) ||
+    row.status.refreshIntervalOrigin === "override" ||
+    row.status.watchPathsOrigin === "override";
+
+  const strategyLabel = t(`strategies.${row.effectiveStrategy}`);
   const displayFormatLabel = row.effectiveSourceFormat
     ? formatSourceFormatLabel(row.effectiveSourceFormat, translate)
-    : t("roster.catalogOnlyTag");
+    : t("strategies.file-sync");
   const originLabel = t(`sourceOrigins.${row.status.sourceOrigin}`);
-  const watchPaths = row.status.runtime.sources;
+  const sourceFiles = row.status.runtime.sources;
+  const activeWatchPaths = row.status.watchPaths;
+
+  const strategyOptions = [
+    {
+      label: t("strategies.auto", { strategy: t(`strategies.${row.status.defaultStrategy}`) }),
+      value: AUTO_VALUE,
+    },
+    { label: t("strategies.file-sync-option"), value: "file-sync" },
+    { label: t("strategies.discovery-refresh-option"), value: "discovery-refresh" },
+    { label: t("strategies.inspect-only-option"), value: "inspect-only" },
+  ];
 
   const formatOptions = [
-    { label: t("formats.auto"), value: AUTO_FORMAT_VALUE },
+    { label: t("formats.auto"), value: AUTO_VALUE },
     ...formats.map((desc) => ({
       label: formatSourceFormatLabel(desc.id, translate),
       value: desc.id,
     })),
   ];
 
+  const intervalNumbers = REFRESH_INTERVAL_PRESETS.includes(
+    row.effectiveRefreshIntervalSec as (typeof REFRESH_INTERVAL_PRESETS)[number],
+  )
+    ? [...REFRESH_INTERVAL_PRESETS]
+    : [...REFRESH_INTERVAL_PRESETS, row.effectiveRefreshIntervalSec].sort((a, b) => a - b);
+
+  const intervalOptions = [
+    {
+      label: t("intervals.followGlobal", {
+        interval: formatRefreshInterval(defaultRefreshIntervalSec, translate),
+      }),
+      value: FOLLOW_GLOBAL_INTERVAL,
+    },
+    ...intervalNumbers.map((seconds) => ({
+      label: formatRefreshInterval(seconds, translate),
+      value: String(seconds),
+    })),
+  ];
+
   function handleFormatChange(nextFormat: string) {
     setDraftFormat(nextFormat);
-    const nextEffectiveFormatId =
-      nextFormat === AUTO_FORMAT_VALUE ? autoFormatId : nextFormat;
+    const nextEffectiveFormatId = nextFormat === AUTO_VALUE ? autoFormatId : nextFormat;
     if (!nextEffectiveFormatId) {
       setDraftPath("");
       setInputResetCount((count) => count + 1);
@@ -182,21 +270,44 @@ function SourceStatusBar({
 
   async function handleSave() {
     const patch: ProviderSourcePatch = {
-      sourceFormat: draftFormat === AUTO_FORMAT_VALUE ? null : draftFormat,
-      sourcePath: effectiveFormatId ? (draftPath.trim() || null) : null,
+      strategy: draftStrategy === AUTO_VALUE ? null : (draftStrategy as CatalogStrategy),
     };
+    if (effectiveDraftStrategy === "file-sync") {
+      patch.sourceFormat = draftFormat === AUTO_VALUE ? null : draftFormat;
+      patch.sourcePath = effectiveFormatId ? draftPath.trim() || null : null;
+    } else if (effectiveDraftStrategy === "discovery-refresh") {
+      if (draftStrategy === AUTO_VALUE) {
+        // Clear legacy sourceFormat/sourcePath overrides so Automatic resolves to discovery-refresh.
+        patch.sourceFormat = null;
+        patch.sourcePath = null;
+      }
+      if (draftInterval === FOLLOW_GLOBAL_INTERVAL) {
+        patch.refreshIntervalSec = null;
+      } else {
+        const parsed = Number.parseInt(draftInterval, 10);
+        if (!Number.isNaN(parsed)) {
+          patch.refreshIntervalSec = parsed;
+        }
+      }
+      if (draftWatchPaths.trim().length === 0) {
+        patch.watchPaths = null;
+      } else {
+        patch.watchPaths = watchPathsValidation.paths;
+      }
+    }
     await onSaveSource(patch);
   }
+
+  const borderWarning =
+    (row.effectiveStrategy === "file-sync" && row.status.sourceOrigin === "unresolved") ||
+    (row.effectiveStrategy === "discovery-refresh" && row.status.watchDiagnostic !== undefined);
 
   return (
     <View
       style={{
         borderRadius: 10,
         borderWidth: 1,
-        borderColor:
-          row.status.sourceOrigin === "unresolved"
-            ? theme.colors.statusWarning
-            : theme.colors.border,
+        borderColor: borderWarning ? theme.colors.statusWarning : theme.colors.border,
         backgroundColor: theme.colors.surface2,
         overflow: "hidden",
       }}
@@ -216,7 +327,11 @@ function SourceStatusBar({
         })}
       >
         <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-          <Icon name="file-text" size={14} color={theme.colors.foregroundMuted} />
+          <Icon
+            name={row.effectiveStrategy === "discovery-refresh" ? "refresh-cw" : "file-text"}
+            size={14}
+            color={theme.colors.foregroundMuted}
+          />
           <Text
             style={{
               color: theme.colors.foreground,
@@ -225,17 +340,34 @@ function SourceStatusBar({
               lineHeight: 16,
             }}
           >
-            {t("detail.sourceSummaryFormat", { format: displayFormatLabel })}
+            {t("detail.configSummaryStrategy", { strategy: strategyLabel })}
           </Text>
-          <Badge
-            label={originLabel}
-            tone={row.status.sourceOrigin === "unresolved" ? "warning" : "muted"}
-            theme={theme}
-          />
-          {watchPaths.length > 0 ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              · {t("detail.sourceSummaryFiles", { count: watchPaths.length })}
-            </Text>
+          {row.effectiveStrategy === "file-sync" ? (
+            <>
+              <Badge label={displayFormatLabel} theme={theme} />
+              <Badge
+                label={originLabel}
+                tone={row.status.sourceOrigin === "unresolved" ? "warning" : "muted"}
+                theme={theme}
+              />
+              {sourceFiles.length > 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  · {t("detail.sourceSummaryFiles", { count: sourceFiles.length })}
+                </Text>
+              ) : null}
+            </>
+          ) : row.effectiveStrategy === "discovery-refresh" ? (
+            <>
+              <Badge
+                label={formatRefreshInterval(row.effectiveRefreshIntervalSec, translate)}
+                theme={theme}
+              />
+              {activeWatchPaths.length > 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  · {t("detail.watchSummaryFiles", { count: activeWatchPaths.length })}
+                </Text>
+              ) : null}
+            </>
           ) : null}
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -250,11 +382,21 @@ function SourceStatusBar({
         </View>
       </Pressable>
 
-      {row.status.sourceDiagnostic ? (
+      {row.effectiveStrategy === "file-sync" && row.status.sourceDiagnostic ? (
         <View style={{ paddingHorizontal: 12, paddingBottom: expanded ? 6 : 10 }}>
           <Callout
             tone="warning"
             message={formatDiagnostic(row.status.sourceDiagnostic, translate)}
+            theme={theme}
+          />
+        </View>
+      ) : null}
+
+      {row.effectiveStrategy === "discovery-refresh" && row.status.watchDiagnostic ? (
+        <View style={{ paddingHorizontal: 12, paddingBottom: expanded ? 6 : 10 }}>
+          <Callout
+            tone="danger"
+            message={formatDiagnostic(row.status.watchDiagnostic, translate)}
             theme={theme}
           />
         </View>
@@ -272,28 +414,68 @@ function SourceStatusBar({
         >
           <SettingsCard>
             <SettingsSelect<string>
-              label={t("detail.sourceFormatLabel")}
-              hint={t("detail.sourceFormatHint")}
-              value={draftFormat}
-              options={formatOptions}
+              label={t("detail.strategyLabel")}
+              hint={t("detail.strategyHint")}
+              value={draftStrategy}
+              options={strategyOptions}
               disabled={saving || disabled}
-              onValueChange={handleFormatChange}
+              onValueChange={setDraftStrategy}
             />
-            {effectiveFormatId ? (
-              <SettingsInput
-                key={`${row.provider}-${currentPathValue}-${inputResetCount}`}
-                label={t("detail.sourcePathLabel")}
-                hint={
-                  activeDescriptor && !activeDescriptor.hasDefaultPath
-                    ? t("detail.sourcePathHintRequired", { extensions: extensionsText })
-                    : t("detail.sourcePathHintDefault", { extensions: extensionsText })
-                }
-                initialValue={draftPath}
-                placeholder={pathPlaceholder}
-                error={pathError}
-                disabled={saving || disabled}
-                onChangeText={setDraftPath}
-              />
+
+            {effectiveDraftStrategy === "file-sync" ? (
+              <>
+                <SettingsSelect<string>
+                  label={t("detail.sourceFormatLabel")}
+                  hint={t("detail.sourceFormatHint")}
+                  value={draftFormat}
+                  options={formatOptions}
+                  disabled={saving || disabled}
+                  onValueChange={handleFormatChange}
+                />
+                {effectiveFormatId ? (
+                  <SettingsInput
+                    key={`source-${row.provider}-${currentPathValue}-${inputResetCount}`}
+                    label={t("detail.sourcePathLabel")}
+                    hint={
+                      activeDescriptor && !activeDescriptor.hasDefaultPath
+                        ? t("detail.sourcePathHintRequired", { extensions: extensionsText })
+                        : t("detail.sourcePathHintDefault", { extensions: extensionsText })
+                    }
+                    initialValue={draftPath}
+                    placeholder={pathPlaceholder}
+                    error={pathError}
+                    disabled={saving || disabled}
+                    onChangeText={setDraftPath}
+                  />
+                ) : null}
+              </>
+            ) : null}
+
+            {effectiveDraftStrategy === "discovery-refresh" ? (
+              <>
+                <SettingsSelect<string>
+                  label={t("detail.refreshIntervalLabel")}
+                  hint={t("detail.refreshIntervalHint")}
+                  value={draftInterval}
+                  options={intervalOptions}
+                  disabled={saving || disabled}
+                  onValueChange={setDraftInterval}
+                />
+                <SettingsInput
+                  key={`watch-${row.provider}-${currentWatchPathsText}-${inputResetCount}`}
+                  label={t("detail.watchPathsLabel")}
+                  hint={
+                    row.status.watchPathsOrigin === "default"
+                      ? t("detail.watchPathsHintDefault")
+                      : t("detail.watchPathsHintCustom")
+                  }
+                  initialValue={draftWatchPaths}
+                  placeholder={watchPlaceholder}
+                  error={watchPathsError}
+                  disabled={saving || disabled}
+                  onChangeText={setDraftWatchPaths}
+                />
+              </>
             ) : null}
           </SettingsCard>
 
@@ -303,12 +485,7 @@ function SourceStatusBar({
               label={saving ? t("detail.savingSource") : t("detail.saveSource")}
               variant="primary"
               compact
-              disabled={
-                saving ||
-                disabled ||
-                !draftChanged ||
-                pathValidation.issue !== undefined
-              }
+              disabled={saving || disabled || !draftChanged || hasValidationError}
               busy={saving}
               onPress={() => void handleSave()}
               theme={theme}
@@ -326,31 +503,59 @@ function SourceStatusBar({
             ) : null}
           </View>
 
-          <View style={{ gap: 4 }}>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-              {t("detail.sourceFilesTitle")}
-            </Text>
-            {watchPaths.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                {t("detail.noSourceFiles")}
+          {effectiveDraftStrategy === "file-sync" ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                {t("detail.sourceFilesTitle")}
               </Text>
-            ) : (
-              watchPaths.map((path) => (
-                <Text
-                  key={path}
-                  selectable
-                  style={{
-                    color: theme.colors.foreground,
-                    fontSize: 12,
-                    lineHeight: 18,
-                    ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
-                  }}
-                >
-                  {path}
+              {sourceFiles.length === 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  {t("detail.noSourceFiles")}
                 </Text>
-              ))
-            )}
-          </View>
+              ) : (
+                sourceFiles.map((path) => (
+                  <Text
+                    key={path}
+                    selectable
+                    style={{
+                      color: theme.colors.foreground,
+                      fontSize: 12,
+                      lineHeight: 18,
+                      ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
+                    }}
+                  >
+                    {path}
+                  </Text>
+                ))
+              )}
+            </View>
+          ) : effectiveDraftStrategy === "discovery-refresh" ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+                {t("detail.watchPathsTitle")}
+              </Text>
+              {activeWatchPaths.length === 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  {t("detail.noWatchPaths")}
+                </Text>
+              ) : (
+                activeWatchPaths.map((path) => (
+                  <Text
+                    key={path}
+                    selectable
+                    style={{
+                      color: theme.colors.foreground,
+                      fontSize: 12,
+                      lineHeight: 18,
+                      ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
+                    }}
+                  >
+                    {path}
+                  </Text>
+                ))
+              )}
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -361,6 +566,7 @@ export function ProviderDetailModal({
   row,
   formats,
   platform,
+  defaultRefreshIntervalSec,
   activeTab,
   catalogLoading,
   catalogError,
@@ -369,7 +575,10 @@ export function ProviderDetailModal({
   operationBusy,
   previewPending,
   syncPending,
+  refreshPending,
+  clearingOverride,
   inlineConfirm,
+  inlineClearConfirm,
   locale,
   theme,
   onClose,
@@ -379,6 +588,10 @@ export function ProviderDetailModal({
   onResetSource,
   onPreview,
   onSync,
+  onRefresh,
+  onRequestClearOverride,
+  onConfirmClearOverride,
+  onCancelClearOverride,
   onConfirmSync,
   onPreviewBeforeConfirm,
   onCancelConfirm,
@@ -387,6 +600,7 @@ export function ProviderDetailModal({
   row: ProviderRowViewModel | undefined;
   formats: readonly SourceFormatDescriptor[];
   platform: HostPlatform;
+  defaultRefreshIntervalSec: number;
   activeTab: InspectorTab;
   catalogLoading: boolean;
   catalogError?: string;
@@ -395,7 +609,10 @@ export function ProviderDetailModal({
   operationBusy: boolean;
   previewPending: boolean;
   syncPending: boolean;
+  refreshPending: boolean;
+  clearingOverride: boolean;
   inlineConfirm: PendingSyncConfirmation | null;
+  inlineClearConfirm: boolean;
   locale: string;
   theme: PluginTheme;
   onClose: () => void;
@@ -405,6 +622,10 @@ export function ProviderDetailModal({
   onResetSource: () => Promise<boolean>;
   onPreview: () => void;
   onSync: (options?: { skipConfirm?: boolean }) => void;
+  onRefresh: () => void;
+  onRequestClearOverride: () => void;
+  onConfirmClearOverride: () => void;
+  onCancelClearOverride: () => void;
   onConfirmSync: () => void;
   onPreviewBeforeConfirm: () => void;
   onCancelConfirm: () => void;
@@ -414,6 +635,68 @@ export function ProviderDetailModal({
   const translate = t as TranslateFn;
 
   const providerName = row ? resolveProviderLabel(row.status, translate) : "";
+
+  const isFileSync = row?.effectiveStrategy === "file-sync";
+  const isDiscovery = row?.effectiveStrategy === "discovery-refresh";
+  const isInspectOnly = row?.effectiveStrategy === "inspect-only";
+  const canToggle =
+    Boolean(row) &&
+    !row!.status.disabledInPaseo &&
+    (isDiscovery || (isFileSync && (row!.status.syncable || row!.effectiveSourceFormat !== undefined)));
+
+  const staticModelsCount = row
+    ? row.catalog?.configured.state === "configured"
+      ? row.catalog.configured.models.length
+      : row.status.staticOverrideModelsCount
+    : 0;
+  const staticAdditionalCount = row
+    ? row.catalog?.additional.state === "configured"
+      ? row.catalog.additional.models.length
+      : row.status.staticOverrideAdditionalCount
+    : 0;
+
+  const showRuntimeDiagnostic =
+    Boolean(row) &&
+    row!.effectiveEnabled &&
+    !row!.status.disabledInPaseo &&
+    row!.status.runtime.diagnostic !== undefined &&
+    !(
+      row!.effectiveStaticOverrideMasking &&
+      row!.status.runtime.diagnostic.code === "static_override_masking"
+    );
+
+  const toggleHint = row
+    ? isDiscovery
+      ? [
+          t("detail.enableRefreshHint"),
+          t("detail.refreshTimestamps", {
+            refreshed: formatTimestamp(row.status.runtime.lastRefreshedAt, locale) ?? t("time.never"),
+            fetched:
+              formatTimestamp(
+                row.status.runtime.paseoFetchedAt ?? row.catalog?.paseoFetchedAt,
+                locale,
+              ) ?? t("time.never"),
+          }),
+          row.status.runtime.nextRefreshAt
+            ? t("detail.nextRefreshMeta", {
+                next: formatTimestamp(row.status.runtime.nextRefreshAt, locale) ?? t("time.never"),
+              })
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : `${t("detail.enableSyncHint")} · ${t("detail.timestamps", {
+          checked: formatTimestamp(row.status.runtime.lastCheckedAt, locale) ?? t("time.never"),
+          synced: formatTimestamp(row.status.runtime.lastSyncedAt, locale) ?? t("time.never"),
+        })}`
+    : "";
+
+  const diffTabLabel =
+    isDiscovery || row?.operation?.kind === "refresh"
+      ? t("catalog.tabRefresh")
+      : row?.operation && !describeProviderOutcome(row.operation).isPreview
+        ? t("catalog.tabLastSync")
+        : t("catalog.tabDiff");
 
   return (
     <Modal
@@ -435,13 +718,17 @@ export function ProviderDetailModal({
                   theme={theme}
                 />
               ) : null}
+              <Badge label={t(`strategies.${row.effectiveStrategy}`)} theme={theme} />
               {row.status.disabledInPaseo ? (
                 <Badge label={t("roster.disabledInPaseoTag")} tone="warning" theme={theme} />
               ) : null}
               {!row.status.availableInPaseo && !row.status.disabledInPaseo ? (
                 <Badge label={t("roster.unavailableTag")} theme={theme} />
               ) : null}
-              {row.status.syncable && !row.status.disabledInPaseo ? (
+              {row.effectiveStaticOverrideMasking ? (
+                <Badge label={t("roster.staticOverrideTag")} tone="warning" theme={theme} />
+              ) : null}
+              {!isInspectOnly && !row.status.disabledInPaseo ? (
                 <Badge label={t(`phases.${row.status.runtime.phase}`)} tone={row.dotTone} theme={theme} />
               ) : null}
             </View>
@@ -452,14 +739,82 @@ export function ProviderDetailModal({
               <Callout message={t("detail.unavailableNotice")} theme={theme} />
             ) : null}
 
-            {row.status.syncable && !row.status.disabledInPaseo ? (
+            {row.effectiveStaticOverrideMasking ? (
+              inlineClearConfirm ? (
+                <View
+                  style={{
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: theme.colors.statusWarning,
+                    backgroundColor: theme.colors.surface2,
+                    padding: 12,
+                    gap: 8,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: theme.colors.foreground,
+                      fontSize: 13,
+                      fontWeight: "600",
+                      lineHeight: 18,
+                    }}
+                  >
+                    {t("detail.clearOverrideConfirmTitle")}
+                  </Text>
+                  <Text style={{ color: theme.colors.foreground, fontSize: 12, lineHeight: 18 }}>
+                    {t("detail.clearOverrideConfirmBody", { provider: providerName })}
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    <ActionButton
+                      icon="check"
+                      label={
+                        clearingOverride
+                          ? t("detail.clearingOverride")
+                          : t("detail.clearOverrideConfirmButton")
+                      }
+                      variant="primary"
+                      compact
+                      busy={clearingOverride}
+                      disabled={clearingOverride || operationBusy || settingsBusy}
+                      onPress={onConfirmClearOverride}
+                      theme={theme}
+                    />
+                    <ActionButton
+                      label={t("confirm.cancel")}
+                      variant="ghost"
+                      compact
+                      disabled={clearingOverride}
+                      onPress={onCancelClearOverride}
+                      theme={theme}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <Callout
+                  tone="warning"
+                  title={t("detail.staticOverrideTitle")}
+                  message={t("detail.staticOverrideBody", {
+                    provider: providerName,
+                    models: staticModelsCount,
+                    additional: staticAdditionalCount,
+                  })}
+                  action={{
+                    label: clearingOverride
+                      ? t("detail.clearingOverride")
+                      : t("detail.clearOverrideAction"),
+                    icon: "trash-2",
+                    onPress: onRequestClearOverride,
+                  }}
+                  theme={theme}
+                />
+              )
+            ) : null}
+
+            {canToggle ? (
               <SettingsCard>
                 <SettingsSwitch
-                  label={t("detail.enableSync")}
-                  hint={`${t("detail.enableSyncHint")} · ${t("detail.timestamps", {
-                    checked: formatTimestamp(row.status.runtime.lastCheckedAt, locale) ?? t("time.never"),
-                    synced: formatTimestamp(row.status.runtime.lastSyncedAt, locale) ?? t("time.never"),
-                  })}`}
+                  label={isDiscovery ? t("detail.enableRefresh") : t("detail.enableSync")}
+                  hint={toggleHint}
                   value={row.effectiveEnabled}
                   disabled={settingsBusy || savingThisProvider}
                   onValueChange={onToggleEnabled}
@@ -467,10 +822,11 @@ export function ProviderDetailModal({
               </SettingsCard>
             ) : null}
 
-            <SourceStatusBar
+            <StrategyConfigBar
               row={row}
               formats={formats}
               platform={platform}
+              defaultRefreshIntervalSec={defaultRefreshIntervalSec}
               saving={savingThisProvider}
               disabled={row.status.disabledInPaseo}
               onSaveSource={onSaveSource}
@@ -478,11 +834,11 @@ export function ProviderDetailModal({
               theme={theme}
             />
 
-            {!row.status.syncable && !row.status.disabledInPaseo ? (
-              <Callout message={t("detail.catalogOnlyBanner")} theme={theme} />
+            {isInspectOnly && !row.status.disabledInPaseo ? (
+              <Callout message={t("detail.inspectOnlyBanner")} theme={theme} />
             ) : null}
 
-            {row.effectiveEnabled && !row.status.disabledInPaseo && row.status.runtime.diagnostic ? (
+            {showRuntimeDiagnostic && row.status.runtime.diagnostic ? (
               <Callout
                 tone={row.status.runtime.phase === "paused" ? "warning" : "danger"}
                 message={formatDiagnostic(row.status.runtime.diagnostic, translate)}
@@ -585,11 +941,7 @@ export function ProviderDetailModal({
                   theme={theme}
                 />
                 <SubTab
-                  label={
-                    row.operation && !describeProviderOutcome(row.operation).isPreview
-                      ? t("catalog.tabLastSync")
-                      : t("catalog.tabDiff")
-                  }
+                  label={diffTabLabel}
                   active={activeTab === "diff"}
                   badgeTone={row.operation ? describeProviderOutcome(row.operation).tone : undefined}
                   onPress={() => onSelectTab("diff")}
@@ -597,7 +949,7 @@ export function ProviderDetailModal({
                 />
               </View>
 
-              {row.status.syncable && !row.status.disabledInPaseo ? (
+              {isFileSync && row.status.syncable && !row.status.disabledInPaseo ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <ActionButton
                     icon="eye"
@@ -628,6 +980,23 @@ export function ProviderDetailModal({
                     theme={theme}
                   />
                 </View>
+              ) : isDiscovery && !row.status.disabledInPaseo ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <ActionButton
+                    icon="refresh-cw"
+                    label={refreshPending ? t("detail.refreshingNow") : t("detail.refreshNow")}
+                    variant="primary"
+                    compact
+                    disabled={!row.effectiveEnabled || operationBusy || settingsBusy}
+                    busy={refreshPending}
+                    accessibilityLabel={t("a11y.providerAction", {
+                      action: t("detail.refreshNow"),
+                      provider: providerName,
+                    })}
+                    onPress={onRefresh}
+                    theme={theme}
+                  />
+                </View>
               ) : null}
             </View>
 
@@ -635,28 +1004,71 @@ export function ProviderDetailModal({
               <CurrentCatalogView
                 key={`current-${row.provider}`}
                 catalog={row.catalog}
-                syncable={row.status.syncable}
+                strategy={row.effectiveStrategy}
                 loading={catalogLoading}
                 error={catalogError}
+                locale={locale}
                 onRetry={onRetryCatalog}
-                canPreview={row.effectiveEnabled && !operationBusy && !settingsBusy && !row.status.disabledInPaseo}
+                canPreview={
+                  isFileSync &&
+                  row.status.syncable &&
+                  row.effectiveEnabled &&
+                  !operationBusy &&
+                  !settingsBusy &&
+                  !row.status.disabledInPaseo
+                }
                 previewPending={previewPending}
                 onPreview={onPreview}
+                canRefresh={
+                  isDiscovery &&
+                  row.effectiveEnabled &&
+                  !operationBusy &&
+                  !settingsBusy &&
+                  !row.status.disabledInPaseo
+                }
+                refreshPending={refreshPending}
+                onRefresh={onRefresh}
                 theme={theme}
               />
             ) : (
               <DiffResultView
                 key={`diff-${row.provider}-${row.operation?.updatedAt ?? 0}`}
                 entry={row.operation}
-                syncable={row.status.syncable}
+                strategy={row.effectiveStrategy}
                 enabled={row.effectiveEnabled}
-                canPreview={row.effectiveEnabled && !operationBusy && !settingsBusy && !row.status.disabledInPaseo}
-                canApply={row.effectiveEnabled && !operationBusy && !settingsBusy && !row.status.disabledInPaseo}
+                canPreview={
+                  isFileSync &&
+                  row.status.syncable &&
+                  row.effectiveEnabled &&
+                  !operationBusy &&
+                  !settingsBusy &&
+                  !row.status.disabledInPaseo
+                }
+                canApply={
+                  isFileSync &&
+                  row.status.syncable &&
+                  row.effectiveEnabled &&
+                  !operationBusy &&
+                  !settingsBusy &&
+                  !row.status.disabledInPaseo
+                }
+                canRefresh={
+                  isDiscovery &&
+                  row.effectiveEnabled &&
+                  !operationBusy &&
+                  !settingsBusy &&
+                  !row.status.disabledInPaseo
+                }
                 previewPending={previewPending}
                 syncPending={syncPending}
+                refreshPending={refreshPending}
                 locale={locale}
                 onPreview={onPreview}
                 onApply={() => onSync()}
+                onRefresh={onRefresh}
+                onRequestClearOverride={
+                  row.effectiveStaticOverrideMasking ? onRequestClearOverride : undefined
+                }
                 theme={theme}
               />
             )}

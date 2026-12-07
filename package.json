@@ -1,8 +1,8 @@
 {
   "name": "paseo-model-sync",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "Paseo plugin: inspect and synchronize model catalogs from Claude Code, Codex, OpenCode, Pi, Oh My Pi, Antigravity, and generic Paseo JSON into Paseo.",
+  "description": "Paseo plugin: unified model catalog control plane supporting local file sync, dynamic/ACP discovery refresh, and static override cleanup.",
   "license": "MIT",
   "type": "module",
   "keywords": [

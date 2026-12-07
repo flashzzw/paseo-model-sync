@@ -3,6 +3,8 @@ import { hasPreviewChanges } from "../shared/model";
 import type {
   PreviewOutput,
   PreviewProviderResult,
+  RefreshOutput,
+  RefreshProviderResult,
   RuntimePhase,
   SyncOutput,
   SyncProviderResult,
@@ -13,18 +15,18 @@ export type StatusTone = "success" | "warning" | "danger" | "accent" | "muted";
 
 export type OperationResult =
   | { kind: "preview"; data: PreviewOutput }
-  | { kind: "sync"; data: SyncOutput };
+  | { kind: "sync"; data: SyncOutput }
+  | { kind: "refresh"; data: RefreshOutput };
 
-export interface ProviderOperationEntry {
-  kind: "preview" | "sync";
-  dryRun: boolean;
-  result: PreviewProviderResult | SyncProviderResult;
-  updatedAt: number;
-}
+export type ProviderOperationEntry =
+  | { kind: "preview"; dryRun: true; result: PreviewProviderResult; updatedAt: number }
+  | { kind: "sync"; dryRun: boolean; result: SyncProviderResult; updatedAt: number }
+  | { kind: "refresh"; dryRun: false; result: RefreshProviderResult; updatedAt: number };
 
 export type ResultOutcomeKey =
   | "outcomePreview"
   | "outcomeWritten"
+  | "outcomeRefreshed"
   | "outcomeUpToDate"
   | "outcomeSkipped"
   | "outcomeError";
@@ -33,26 +35,33 @@ export function describeProviderOutcome(entry: ProviderOperationEntry): {
   key: ResultOutcomeKey;
   tone: StatusTone;
   isPreview: boolean;
+  isRefresh: boolean;
   hasChanges: boolean;
 } {
+  const isRefresh = entry.kind === "refresh";
   const isPreview = entry.kind === "preview" || entry.dryRun;
   if (entry.result.status === "error") {
-    return { key: "outcomeError", tone: "danger", isPreview, hasChanges: false };
+    return { key: "outcomeError", tone: "danger", isPreview, isRefresh, hasChanges: false };
   }
   if (entry.result.status === "skipped") {
-    return { key: "outcomeSkipped", tone: "muted", isPreview, hasChanges: false };
+    return { key: "outcomeSkipped", tone: "muted", isPreview, isRefresh, hasChanges: false };
   }
 
   const changed = hasPreviewChanges(entry.result);
+  if (isRefresh) {
+    return changed
+      ? { key: "outcomeRefreshed", tone: "success", isPreview: false, isRefresh: true, hasChanges: true }
+      : { key: "outcomeUpToDate", tone: "muted", isPreview: false, isRefresh: true, hasChanges: false };
+  }
   if (isPreview) {
     return changed
-      ? { key: "outcomePreview", tone: "accent", isPreview: true, hasChanges: true }
-      : { key: "outcomeUpToDate", tone: "success", isPreview: true, hasChanges: false };
+      ? { key: "outcomePreview", tone: "accent", isPreview: true, isRefresh: false, hasChanges: true }
+      : { key: "outcomeUpToDate", tone: "success", isPreview: true, isRefresh: false, hasChanges: false };
   }
   const written = "written" in entry.result && entry.result.written;
   return written
-    ? { key: "outcomeWritten", tone: "success", isPreview: false, hasChanges: true }
-    : { key: "outcomeUpToDate", tone: "muted", isPreview: false, hasChanges: false };
+    ? { key: "outcomeWritten", tone: "success", isPreview: false, isRefresh: false, hasChanges: true }
+    : { key: "outcomeUpToDate", tone: "muted", isPreview: false, isRefresh: false, hasChanges: false };
 }
 
 export type ResultChangeNotice =
@@ -131,13 +140,27 @@ export function formatTimestamp(
   });
 }
 
+export function formatRefreshInterval(seconds: number, t: TranslateFn): string {
+  if (seconds === 0) return t("intervals.off");
+  if (seconds === 60) return t("intervals.every1m");
+  if (seconds === 300) return t("intervals.every5m");
+  if (seconds === 900) return t("intervals.every15m");
+  if (seconds === 1800) return t("intervals.every30m");
+  if (seconds === 3600) return t("intervals.every1h");
+  if (seconds % 3600 === 0) return t("intervals.customHours", { count: seconds / 3600 });
+  if (seconds % 60 === 0) return t("intervals.customMinutes", { count: seconds / 60 });
+  return t("intervals.customSeconds", { count: seconds });
+}
+
 export function phaseTone(phase: RuntimePhase, enabled: boolean): StatusTone {
   if (!enabled) return "muted";
   switch (phase) {
     case "synced":
+    case "refreshed":
       return "success";
     case "preview":
     case "checking":
+    case "refreshing":
     case "waiting":
       return "accent";
     case "paused":
@@ -153,11 +176,25 @@ export function summarizeOperationToast(
   operation: OperationResult,
 ): {
   variant: "success" | "info" | "warning";
-  key: "previewCompleted" | "syncWritten" | "syncUpToDate" | "operationPartialError";
+  key:
+    | "previewCompleted"
+    | "syncWritten"
+    | "syncUpToDate"
+    | "refreshUpdated"
+    | "refreshUpToDate"
+    | "operationPartialError";
 } {
   const hasError = operation.data.results.some((item) => item.status === "error");
   if (hasError) {
     return { variant: "warning", key: "operationPartialError" };
+  }
+  if (operation.kind === "refresh") {
+    const anyChanged = operation.data.results.some(
+      (item) => item.status === "ok" && hasPreviewChanges(item),
+    );
+    return anyChanged
+      ? { variant: "success", key: "refreshUpdated" }
+      : { variant: "info", key: "refreshUpToDate" };
   }
   if (operation.kind === "preview" || operation.data.dryRun) {
     return { variant: "info", key: "previewCompleted" };

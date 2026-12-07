@@ -1,5 +1,12 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { previewRpc, statusRpc, statusSubscription, syncRpc } from "./shared/rpc";
+import {
+  clearOverrideRpc,
+  previewRpc,
+  refreshRpc,
+  statusRpc,
+  statusSubscription,
+  syncRpc,
+} from "./shared/rpc";
 import { modelSyncSettings } from "./shared/settings";
 import { withLocalPaseo } from "./server/connection";
 import { createSyncCoordinator, paseoHome } from "./server/coordinator";
@@ -27,6 +34,8 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(previewRpc, (input, { paseo }) => coordinator.preview(paseo, input));
   server.handle(syncRpc, (input, { paseo }) => coordinator.sync(paseo, input));
+  server.handle(refreshRpc, (input, { paseo }) => coordinator.refresh(paseo, input));
+  server.handle(clearOverrideRpc, (input, { paseo }) => coordinator.clearOverride(paseo, input));
 
   return () => coordinator.dispose();
 }

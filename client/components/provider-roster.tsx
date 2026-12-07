@@ -5,7 +5,7 @@ import { Fragment, useMemo, useState } from "react";
 import { Pressable, Switch, Text, View } from "react-native";
 import type { SyncProvider } from "../../shared/settings";
 import { formatSourceFormatLabel, type TranslateFn } from "../diagnostics";
-import { describeProviderOutcome } from "../format";
+import { describeProviderOutcome, formatRefreshInterval } from "../format";
 import { messages } from "../messages";
 import {
   filterRosterRows,
@@ -17,6 +17,38 @@ import {
 import { ActionButton, Badge, DiffChips, EmptyPanel, SearchField, StatusDot } from "./ui";
 
 const ROSTER_SEARCH_THRESHOLD = 6;
+
+function describeRowSubtitle(
+  row: ProviderRowViewModel,
+  catalogLoading: boolean,
+  t: TranslateFn,
+): string {
+  const modelCount = row.catalog?.effectiveModels.length ?? 0;
+  const countText = catalogLoading ? "…" : t("roster.modelsCount", { count: modelCount });
+
+  if (row.effectiveStrategy === "file-sync") {
+    const formatLabel = row.effectiveSourceFormat
+      ? formatSourceFormatLabel(row.effectiveSourceFormat, t)
+      : t("strategies.file-sync");
+    return `${formatLabel} · ${countText}`;
+  }
+
+  if (row.effectiveStrategy === "discovery-refresh") {
+    const parts: string[] = [];
+    const intervalLabel =
+      row.effectiveRefreshIntervalSec > 0
+        ? formatRefreshInterval(row.effectiveRefreshIntervalSec, t)
+        : t("intervals.shortOff");
+    parts.push(intervalLabel);
+    if (row.status.watchPaths.length > 0) {
+      parts.push(t("intervals.shortWatch", { count: row.status.watchPaths.length }));
+    }
+    parts.push(countText);
+    return parts.join(" · ");
+  }
+
+  return `${t("roster.inspectOnlyTag")} · ${countText}`;
+}
 
 function RosterGroup({
   title,
@@ -57,13 +89,12 @@ function RosterGroup({
       <SettingsCard>
         {rows.map((row, index) => {
           const providerName = resolveProviderLabel(row.status, translate);
-          const formatLabel = row.effectiveSourceFormat
-            ? formatSourceFormatLabel(row.effectiveSourceFormat, translate)
-            : t("roster.catalogOnlyTag");
-          const modelCount = row.catalog?.effectiveModels.length ?? 0;
+          const subtitle = describeRowSubtitle(row, catalogLoading, translate);
           const outcome = row.operation ? describeProviderOutcome(row.operation) : undefined;
           const opOk = row.operation?.result.status === "ok" ? row.operation.result : undefined;
           const rowSaving = savingProviderId === row.provider;
+          const showToggle =
+            row.group === "fileSync" || row.group === "discoveryRefresh";
 
           return (
             <Fragment key={row.provider}>
@@ -115,7 +146,12 @@ function RosterGroup({
                       {row.status.disabledInPaseo ? (
                         <Badge label={t("roster.disabledInPaseoTag")} tone="warning" theme={theme} />
                       ) : null}
-                      {row.status.sourceOrigin === "unresolved" && !row.status.disabledInPaseo ? (
+                      {row.effectiveStaticOverrideMasking ? (
+                        <Badge label={t("roster.staticOverrideTag")} tone="warning" theme={theme} />
+                      ) : null}
+                      {row.effectiveStrategy === "file-sync" &&
+                      row.status.sourceOrigin === "unresolved" &&
+                      !row.status.disabledInPaseo ? (
                         <Badge label={t("roster.needsSetupTag")} tone="warning" theme={theme} />
                       ) : null}
                     </View>
@@ -129,9 +165,7 @@ function RosterGroup({
                           lineHeight: 16,
                         }}
                       >
-                        {formatLabel}
-                        {" · "}
-                        {catalogLoading ? "…" : t("roster.modelsCount", { count: modelCount })}
+                        {subtitle}
                       </Text>
                       {outcome ? (
                         <Badge label={t(`results.${outcome.key}`)} tone={outcome.tone} theme={theme} />
@@ -144,14 +178,14 @@ function RosterGroup({
                 </Pressable>
 
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  {row.group === "syncable" ? (
+                  {showToggle ? (
                     <Switch
                       accessibilityLabel={t("a11y.toggleProvider", { provider: providerName })}
                       value={row.effectiveEnabled}
                       disabled={settingsBusy || rowSaving}
                       onValueChange={(nextEnabled) => onToggle(row.provider, nextEnabled)}
                     />
-                  ) : row.group === "catalogOnly" ? (
+                  ) : row.group === "inspectOnly" ? (
                     <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                       {t("roster.configureCue")}
                     </Text>
@@ -206,16 +240,26 @@ export function ProviderRoster({
   const [query, setQuery] = useState("");
 
   const showSearch = roster.all.length >= ROSTER_SEARCH_THRESHOLD;
-  const filteredSyncable = useMemo(
-    () => (showSearch ? filterRosterRows(roster.syncable, query, translate) : roster.syncable),
-    [roster.syncable, query, showSearch, translate],
+  const filteredFileSync = useMemo(
+    () => (showSearch ? filterRosterRows(roster.fileSync, query, translate) : roster.fileSync),
+    [roster.fileSync, query, showSearch, translate],
   );
-  const filteredCatalogOnly = useMemo(
-    () => (showSearch ? filterRosterRows(roster.catalogOnly, query, translate) : roster.catalogOnly),
-    [roster.catalogOnly, query, showSearch, translate],
+  const filteredDiscovery = useMemo(
+    () =>
+      showSearch
+        ? filterRosterRows(roster.discoveryRefresh, query, translate)
+        : roster.discoveryRefresh,
+    [roster.discoveryRefresh, query, showSearch, translate],
+  );
+  const filteredInspectOnly = useMemo(
+    () => (showSearch ? filterRosterRows(roster.inspectOnly, query, translate) : roster.inspectOnly),
+    [roster.inspectOnly, query, showSearch, translate],
   );
   const filteredDisabled = useMemo(
-    () => (showSearch ? filterRosterRows(roster.disabledInPaseo, query, translate) : roster.disabledInPaseo),
+    () =>
+      showSearch
+        ? filterRosterRows(roster.disabledInPaseo, query, translate)
+        : roster.disabledInPaseo,
     [roster.disabledInPaseo, query, showSearch, translate],
   );
 
@@ -231,7 +275,11 @@ export function ProviderRoster({
     );
   }
 
-  const totalMatches = filteredSyncable.length + filteredCatalogOnly.length + filteredDisabled.length;
+  const totalMatches =
+    filteredFileSync.length +
+    filteredDiscovery.length +
+    filteredInspectOnly.length +
+    filteredDisabled.length;
 
   return (
     <View style={{ gap: 14 }}>
@@ -330,8 +378,8 @@ export function ProviderRoster({
       ) : (
         <View style={{ gap: 14 }}>
           <RosterGroup
-            title={t("roster.groupSyncable")}
-            rows={filteredSyncable}
+            title={t("roster.groupFileSync")}
+            rows={filteredFileSync}
             catalogLoading={catalogLoading}
             savingProviderId={savingProviderId}
             settingsBusy={settingsBusy}
@@ -340,8 +388,18 @@ export function ProviderRoster({
             theme={theme}
           />
           <RosterGroup
-            title={t("roster.groupCatalogOnly")}
-            rows={filteredCatalogOnly}
+            title={t("roster.groupDiscoveryRefresh")}
+            rows={filteredDiscovery}
+            catalogLoading={catalogLoading}
+            savingProviderId={savingProviderId}
+            settingsBusy={settingsBusy}
+            onOpen={onOpenProvider}
+            onToggle={onToggleProvider}
+            theme={theme}
+          />
+          <RosterGroup
+            title={t("roster.groupInspectOnly")}
+            rows={filteredInspectOnly}
             catalogLoading={catalogLoading}
             savingProviderId={savingProviderId}
             settingsBusy={settingsBusy}

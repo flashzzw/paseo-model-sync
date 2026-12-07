@@ -1,10 +1,11 @@
 import type { PluginPaseoApi } from "@getpaseo/plugin/client";
 import {
+  findSnapshotEntry,
   mergeCatalogModels,
+  normalizeSnapshotModels,
   parsePaseoModelList,
   type ParsedModelList,
   type PaseoModel,
-  type PaseoThinkingOption,
 } from "../shared/model";
 import type { SyncProvider } from "../shared/settings";
 
@@ -27,6 +28,7 @@ export interface ProviderCatalogState {
   hasExplicitEmptyModels: boolean;
   hasAdditionalOverlay: boolean;
   providerDisabledInPaseo: boolean;
+  paseoFetchedAt?: string;
   rawConfigJson: string;
 }
 
@@ -39,40 +41,6 @@ type ProviderConfigLike = {
 export type DaemonConfigLike = {
   readonly providers?: Readonly<Record<string, ProviderConfigLike | undefined>>;
 };
-
-function normalizeSnapshotModels(
-  snapshot: ProviderSnapshot | undefined,
-  provider: SyncProvider,
-): PaseoModel[] {
-  const entry = snapshot?.entries?.find((item) => item.provider === provider);
-  if (!entry?.models || entry.models.length === 0) return [];
-
-  const result: PaseoModel[] = [];
-  for (const raw of entry.models) {
-    if (!raw.id || !raw.label) continue;
-    let thinkingOptions: PaseoThinkingOption[] | undefined;
-    if (raw.thinkingOptions && raw.thinkingOptions.length > 0) {
-      thinkingOptions = raw.thinkingOptions.map((option) => ({
-        id: option.id,
-        label: option.label,
-        ...(option.description !== undefined ? { description: option.description } : {}),
-        ...(option.isDefault !== undefined
-          ? { isDefault: option.isDefault }
-          : raw.defaultThinkingOptionId === option.id
-            ? { isDefault: true }
-            : {}),
-      }));
-    }
-    result.push({
-      id: raw.id,
-      label: raw.label,
-      ...(raw.description !== undefined ? { description: raw.description } : {}),
-      ...(raw.isDefault !== undefined ? { isDefault: raw.isDefault } : {}),
-      ...(thinkingOptions ? { thinkingOptions } : {}),
-    });
-  }
-  return result;
-}
 
 function buildSafeRawConfigJson(providerConfig: ProviderConfigLike | undefined): string {
   const safeView: Record<string, unknown> = {};
@@ -94,6 +62,7 @@ export function parseProviderCatalog(
   const configured = parsePaseoModelList(providerConfig?.models, 3);
   const additional = parsePaseoModelList(providerConfig?.additionalModels, 3);
   const discovered = normalizeSnapshotModels(snapshot, provider);
+  const snapshotEntry = findSnapshotEntry(snapshot, provider);
 
   const additionalModels = additional.state === "configured" ? additional.models : [];
   const hasAdditionalOverlay = additionalModels.length > 0;
@@ -138,6 +107,7 @@ export function parseProviderCatalog(
     hasExplicitEmptyModels,
     hasAdditionalOverlay,
     providerDisabledInPaseo: providerConfig?.enabled === false,
+    ...(snapshotEntry?.fetchedAt ? { paseoFetchedAt: snapshotEntry.fetchedAt } : {}),
     rawConfigJson: buildSafeRawConfigJson(providerConfig),
   };
 }

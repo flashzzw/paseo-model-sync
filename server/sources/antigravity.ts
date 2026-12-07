@@ -1,4 +1,4 @@
-import { extname, join } from "node:path";
+import { extname, join, win32 } from "node:path";
 import { z } from "zod";
 import { diag, type Diagnostic } from "../../shared/diagnostics";
 import { formatZodIssues, type PaseoModel, type PaseoThinkingOption } from "../../shared/model";
@@ -11,7 +11,7 @@ import {
   validateAbsolutePath,
   type ModelSourceResult,
 } from "./io";
-import type { SourceFormatAdapter } from "./types";
+import { processEnv, type SourceFormatAdapter } from "./types";
 
 const MAGPIE_PREFIX = "magpie/";
 
@@ -200,8 +200,42 @@ export function parseAntigravityModels(settings: unknown): PaseoModel[] {
   });
 }
 
-export function antigravitySettingsPath(home: string): string {
-  return join(home, ".gemini", "antigravity-cli", "magpie-settings.json");
+export function antigravitySettingsPath(
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32"
+    ? win32.join(home, ".gemini", "antigravity-cli", "magpie-settings.json")
+    : join(home, ".gemini", "antigravity-cli", "magpie-settings.json");
+}
+
+/**
+ * Default optional trigger watch paths for Antigravity in `discovery-refresh` mode:
+ * - Magpie's `magpie-settings.json` (updated when the user enables/toggles models in Magpie)
+ * - `paseo-agy-magpie`'s `adapter.json` (updated when gateway endpoint/adapter config changes)
+ * Both files are optional triggers — missing files never produce errors.
+ */
+export function antigravityDefaultWatchPaths(
+  home: string,
+  env: Readonly<Record<string, string | undefined>> = {},
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const joinPath = platform === "win32" ? win32.join : join;
+  const rawPaseoHome = processEnv(env, "PASEO_HOME", platform);
+  const resolvedPaseoHome =
+    (rawPaseoHome ? validateAbsolutePath(rawPaseoHome, home, platform) : undefined) ??
+    joinPath(home, ".paseo");
+
+  const candidates = [
+    antigravitySettingsPath(home, platform),
+    joinPath(resolvedPaseoHome, "plugin-data", "agy-magpie", "adapter.json"),
+  ];
+  const unique: string[] = [];
+  for (const candidate of candidates) {
+    const normalized = validateAbsolutePath(candidate, home, platform) ?? candidate;
+    if (!unique.includes(normalized)) unique.push(normalized);
+  }
+  return unique;
 }
 
 export async function readAntigravitySource(path: string): Promise<ModelSourceResult> {
@@ -231,7 +265,7 @@ export const antigravityMagpieSourceAdapter: SourceFormatAdapter = {
     placeholderPosix: "~/.gemini/antigravity-cli/magpie-settings.json",
     placeholderWin32: "C:\\Users\\you\\.gemini\\antigravity-cli\\magpie-settings.json",
   },
-  autoBindProviderIds: ["antigravity"],
+  fileSyncFallbackProviderIds: ["antigravity"],
   locate({ home, platform, overridePath }) {
     if (overridePath !== undefined) {
       const path = validateAbsolutePath(overridePath, home, platform);
@@ -253,7 +287,7 @@ export const antigravityMagpieSourceAdapter: SourceFormatAdapter = {
       };
     }
 
-    const defaultPath = antigravitySettingsPath(home);
+    const defaultPath = antigravitySettingsPath(home, platform);
     return {
       origin: "default",
       key: JSON.stringify(["antigravity-magpie", "default", defaultPath]),

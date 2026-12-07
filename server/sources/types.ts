@@ -10,6 +10,8 @@ export interface LaunchEntry {
   env?: unknown;
   enabled?: boolean;
   order?: unknown;
+  models?: unknown;
+  additionalModels?: unknown;
 }
 
 export type SourceLocateContext = {
@@ -41,8 +43,10 @@ export interface SourceFormatAdapter {
   readonly descriptor: SourceFormatDescriptor;
   /** Built-in Paseo base provider IDs (including via `extends`) that auto-bind to this format. */
   readonly autoBindBaseProviders?: readonly string[];
-  /** Specific provider IDs that auto-bind to this format when not extending another built-in. */
+  /** Specific provider IDs that auto-bind to this format in automatic mode. */
   readonly autoBindProviderIds?: readonly string[];
+  /** Specific provider IDs that bind to this format when the user selects `file-sync` without a `sourceFormat`. */
+  readonly fileSyncFallbackProviderIds?: readonly string[];
   locate(context: SourceLocateContext): ResolvedSource;
 }
 

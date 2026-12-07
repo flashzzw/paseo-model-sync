@@ -6,15 +6,22 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsSelect,
+  SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
-import type { AutoSyncMode } from "../shared/settings";
+import {
+  DEFAULT_REFRESH_INTERVAL_SEC,
+  type AutoSyncMode,
+} from "../shared/settings";
 import { ProviderDetailModal } from "./components/provider-detail-modal";
 import { ProviderRoster } from "./components/provider-roster";
 import { ActionButton, Callout } from "./components/ui";
 import { formatDiagnostic, type TranslateFn } from "./diagnostics";
-import { errorMessage } from "./format";
+import { errorMessage, formatRefreshInterval } from "./format";
 import { useModelSyncController } from "./use-model-sync";
+import { resolveProviderLabel } from "./workspace-state";
+
+const REFRESH_INTERVAL_PRESETS = [0, 60, 300, 900, 1800, 3600] as const;
 
 export function ModelSyncSettings(props: PluginSurfaceProps) {
   return <SettingsContent key={props.host.id} {...props} />;
@@ -37,8 +44,13 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
 
   const previewAllPending = ctrl.isPendingOperation("preview");
   const syncAllPending = ctrl.isPendingOperation("sync");
+  const refreshAllPending = ctrl.isPendingOperation("refresh");
 
   const autoSyncMode: AutoSyncMode = ctrl.values?.autoSyncMode ?? "off";
+  const autoRefreshEnabled = ctrl.values?.autoRefreshEnabled ?? false;
+  const defaultRefreshIntervalSec =
+    ctrl.values?.defaultRefreshIntervalSec ?? DEFAULT_REFRESH_INTERVAL_SEC;
+
   const autoSyncHintBase =
     autoSyncMode === "apply"
       ? t("overview.autoSyncHintApply")
@@ -49,11 +61,24 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
   const autoSyncHint =
     !currentConfig.isPending && !currentConfig.isError && ctrl.values
       ? `${autoSyncHintBase} · ${t("overview.summaryMeta", {
-          enabled: roster.activeSyncableIds.length,
-          syncable: roster.syncable.length,
+          fileEnabled: roster.activeFileSyncIds.length,
+          fileTotal: roster.fileSync.length,
+          discoveryEnabled: roster.activeDiscoveryRefreshIds.length,
+          discoveryTotal: roster.discoveryRefresh.length,
           models: roster.totalEffectiveModels,
         })}`
       : autoSyncHintBase;
+
+  const intervalValues = REFRESH_INTERVAL_PRESETS.includes(
+    defaultRefreshIntervalSec as (typeof REFRESH_INTERVAL_PRESETS)[number],
+  )
+    ? [...REFRESH_INTERVAL_PRESETS]
+    : [...REFRESH_INTERVAL_PRESETS, defaultRefreshIntervalSec].sort((a, b) => a - b);
+
+  const intervalOptions = intervalValues.map((seconds) => ({
+    label: formatRefreshInterval(seconds, translate),
+    value: String(seconds),
+  }));
 
   const batchConfirm =
     ctrl.pendingConfirmation?.scope === "batch" ? ctrl.pendingConfirmation : null;
@@ -62,6 +87,24 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
     ctrl.pendingConfirmation.provider === openRow?.provider
       ? ctrl.pendingConfirmation
       : null;
+
+  const firstMasked = roster.maskedProviders[0];
+  const maskedMessage =
+    roster.maskedProviders.length === 1 && firstMasked
+      ? t("overview.maskedBannerSingle", {
+          provider: resolveProviderLabel(firstMasked.status, translate),
+          count:
+            firstMasked.catalog?.configured.state === "configured"
+              ? firstMasked.catalog.configured.models.length
+              : firstMasked.status.staticOverrideModelsCount,
+        })
+      : roster.maskedProviders.length > 1
+        ? t("overview.maskedBannerMultiple", {
+            providers: roster.maskedProviders
+              .map((row) => resolveProviderLabel(row.status, translate))
+              .join(", "),
+          })
+        : "";
 
   return (
     <View style={{ gap: layout.compact ? 20 : 24, backgroundColor: theme.colors.surface0 }}>
@@ -160,6 +203,22 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             />
           ) : null}
 
+          {firstMasked ? (
+            <Callout
+              tone="warning"
+              title={t("overview.maskedBannerTitle")}
+              message={maskedMessage}
+              action={{
+                label: t("overview.maskedBannerAction", {
+                  provider: resolveProviderLabel(firstMasked.status, translate),
+                }),
+                icon: "eye",
+                onPress: () => ctrl.openProvider(firstMasked.provider),
+              }}
+              theme={theme}
+            />
+          ) : null}
+
           <SettingsSection
             title={t("overview.title")}
             trailing={
@@ -194,6 +253,32 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                 onValueChange={(mode) => void ctrl.setAutoSyncMode(mode)}
               />
 
+              <SettingsSwitch
+                label={t("overview.autoRefreshLabel")}
+                hint={
+                  autoRefreshEnabled
+                    ? t("overview.autoRefreshHintOn")
+                    : t("overview.autoRefreshHintOff")
+                }
+                value={autoRefreshEnabled}
+                disabled={ctrl.settingsBusy || ctrl.savingGlobal}
+                onValueChange={(next) => void ctrl.setAutoRefreshEnabled(next)}
+              />
+
+              <SettingsSelect<string>
+                label={t("overview.defaultRefreshIntervalLabel")}
+                hint={t("overview.defaultRefreshIntervalHint")}
+                value={String(defaultRefreshIntervalSec)}
+                options={intervalOptions}
+                disabled={ctrl.settingsBusy || ctrl.savingGlobal}
+                onValueChange={(next) => {
+                  const parsed = Number.parseInt(next, 10);
+                  if (!Number.isNaN(parsed)) {
+                    void ctrl.setDefaultRefreshIntervalSec(parsed);
+                  }
+                }}
+              />
+
               <SettingsRow label={t("overview.quickActionsLabel")}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                   <ActionButton
@@ -201,7 +286,7 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                     label={previewAllPending ? t("overview.previewing") : t("overview.previewAll")}
                     variant="secondary"
                     compact={layout.compact}
-                    disabled={ctrl.globalActionsDisabled}
+                    disabled={ctrl.fileSyncActionsDisabled}
                     busy={previewAllPending}
                     onPress={() => ctrl.requestPreview()}
                     theme={theme}
@@ -211,9 +296,23 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
                     label={syncAllPending ? t("overview.syncing") : t("overview.syncAll")}
                     variant="primary"
                     compact={layout.compact}
-                    disabled={ctrl.globalActionsDisabled}
+                    disabled={ctrl.fileSyncActionsDisabled}
                     busy={syncAllPending}
                     onPress={() => ctrl.requestSync()}
+                    theme={theme}
+                  />
+                  <ActionButton
+                    icon="refresh-cw"
+                    label={
+                      refreshAllPending
+                        ? t("overview.refreshingDiscovery")
+                        : t("overview.refreshDiscoveryAll")
+                    }
+                    variant="secondary"
+                    compact={layout.compact}
+                    disabled={ctrl.discoveryActionsDisabled}
+                    busy={refreshAllPending}
+                    onPress={() => ctrl.requestRefresh()}
                     theme={theme}
                   />
                 </View>
@@ -277,6 +376,7 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             row={openRow}
             formats={snapshot?.formats ?? []}
             platform={snapshot?.platform ?? "linux"}
+            defaultRefreshIntervalSec={defaultRefreshIntervalSec}
             activeTab={openRow ? ctrl.activeTabFor(openRow.provider) : "current"}
             catalogLoading={currentConfig.isPending}
             catalogError={currentConfig.isError ? errorMessage(currentConfig.error, translate) : undefined}
@@ -285,7 +385,10 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             operationBusy={ctrl.operationBusy}
             previewPending={Boolean(openRow && ctrl.isPendingOperation("preview", openRow.provider))}
             syncPending={Boolean(openRow && ctrl.isPendingOperation("sync", openRow.provider))}
+            refreshPending={Boolean(openRow && ctrl.isPendingOperation("refresh", openRow.provider))}
+            clearingOverride={Boolean(openRow && ctrl.isClearingOverride(openRow.provider))}
             inlineConfirm={singleConfirm}
+            inlineClearConfirm={Boolean(openRow && ctrl.pendingClearProvider === openRow.provider)}
             locale={locale}
             theme={theme}
             onClose={ctrl.closeProvider}
@@ -307,6 +410,14 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             onSync={(options) => {
               if (openRow) ctrl.requestSync(openRow.provider, options);
             }}
+            onRefresh={() => {
+              if (openRow) ctrl.requestRefresh(openRow.provider);
+            }}
+            onRequestClearOverride={() => {
+              if (openRow) ctrl.requestClearOverride(openRow.provider);
+            }}
+            onConfirmClearOverride={() => ctrl.confirmClearOverride(true)}
+            onCancelClearOverride={ctrl.cancelClearOverride}
             onConfirmSync={ctrl.confirmPendingSync}
             onPreviewBeforeConfirm={ctrl.previewBeforeConfirming}
             onCancelConfirm={ctrl.cancelConfirmation}

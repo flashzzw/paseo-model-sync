@@ -18,13 +18,42 @@ export const PaseoModelSchema = z.object({
 export type PaseoModel = z.output<typeof PaseoModelSchema>;
 export type PaseoThinkingOption = z.output<typeof PaseoThinkingOptionSchema>;
 
+export interface SnapshotThinkingOptionLike {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly isDefault?: boolean;
+}
+
+export interface SnapshotModelLike {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly isDefault?: boolean;
+  readonly defaultThinkingOptionId?: string;
+  readonly thinkingOptions?: readonly SnapshotThinkingOptionLike[];
+}
+
+export interface SnapshotEntryLike {
+  readonly provider: string;
+  readonly status?: string;
+  readonly enabled?: boolean;
+  readonly fetchedAt?: string | null;
+  readonly error?: string | null;
+  readonly models?: readonly SnapshotModelLike[];
+}
+
+export interface ProviderSnapshotLike {
+  readonly entries?: readonly SnapshotEntryLike[];
+}
+
 export const MODEL_DIFF_FIELDS = ["label", "description", "isDefault", "thinkingOptions"] as const;
 export type ModelDiffField = (typeof MODEL_DIFF_FIELDS)[number];
 
 export const MODEL_CHANGE_KINDS = ["added", "changed", "unchanged", "removed"] as const;
 export type ModelChangeKind = (typeof MODEL_CHANGE_KINDS)[number];
 
-/** One model as it will appear in Paseo after a sync, or as it stood before removal. */
+/** One model as it will appear in Paseo after a sync/refresh, or as it stood before removal. */
 export const PreviewModelSchema = z.object({
   change: z.enum(MODEL_CHANGE_KINDS),
   model: PaseoModelSchema,
@@ -102,6 +131,55 @@ export function parsePaseoModelList(raw: unknown, maxIssues?: number): ParsedMod
     return { state: "configured", models: parsed.data };
   }
   return { state: "invalid", error: formatZodIssues(parsed.error.issues, "<root>", maxIssues) };
+}
+
+export function findSnapshotEntry(
+  snapshot: ProviderSnapshotLike | undefined,
+  provider: string,
+): SnapshotEntryLike | undefined {
+  return snapshot?.entries?.find((item) => item.provider === provider);
+}
+
+/**
+ * Normalizes a Paseo `providers.snapshot()` entry into deduplicated `PaseoModel[]` so server-side
+ * refresh diffs and client-side catalog views share identical model projection semantics.
+ */
+export function normalizeSnapshotModels(
+  snapshot: ProviderSnapshotLike | undefined,
+  provider: string,
+): PaseoModel[] {
+  const entry = findSnapshotEntry(snapshot, provider);
+  if (!entry?.models || entry.models.length === 0) return [];
+
+  const seen = new Set<string>();
+  const result: PaseoModel[] = [];
+  for (const raw of entry.models) {
+    if (!raw.id || !raw.label || seen.has(raw.id)) continue;
+    seen.add(raw.id);
+
+    let thinkingOptions: PaseoThinkingOption[] | undefined;
+    if (raw.thinkingOptions && raw.thinkingOptions.length > 0) {
+      thinkingOptions = raw.thinkingOptions.map((option) => ({
+        id: option.id,
+        label: option.label,
+        ...(option.description !== undefined ? { description: option.description } : {}),
+        ...(option.isDefault !== undefined
+          ? { isDefault: option.isDefault }
+          : raw.defaultThinkingOptionId === option.id
+            ? { isDefault: true }
+            : {}),
+      }));
+    }
+
+    result.push({
+      id: raw.id,
+      label: raw.label,
+      ...(raw.description !== undefined ? { description: raw.description } : {}),
+      ...(raw.isDefault !== undefined ? { isDefault: raw.isDefault } : {}),
+      ...(thinkingOptions ? { thinkingOptions } : {}),
+    });
+  }
+  return result;
 }
 
 /**

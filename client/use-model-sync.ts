@@ -9,16 +9,20 @@ import { useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  clearOverrideRpc,
   previewRpc,
+  refreshRpc,
   statusRpc,
   statusSubscription,
   syncRpc,
+  type ClearOverrideOutput,
   type StatusSnapshot,
 } from "../shared/rpc";
 import {
   modelSyncSettings,
   providerPreferences,
   type AutoSyncMode,
+  type CatalogStrategy,
   type ModelSyncPreferences,
   type ProviderPreferences,
   type SourceFormatId,
@@ -44,7 +48,7 @@ import {
 export type InspectorTab = "current" | "diff";
 
 export type OperationRequest = {
-  kind: "preview" | "sync";
+  kind: "preview" | "sync" | "refresh";
   provider?: SyncProvider;
 };
 
@@ -56,10 +60,16 @@ export interface PendingSyncConfirmation {
 
 export interface ProviderSourcePatch {
   enabled?: boolean;
+  /** Pass `null` to revert to automatic strategy selection. */
+  strategy?: CatalogStrategy | null;
   /** Pass `null` to reset back to automatic format detection. */
   sourceFormat?: SourceFormatId | null;
   /** Pass `""` or `null` to clear the path override. */
   sourcePath?: string | null;
+  /** Pass `null` to inherit the global `defaultRefreshIntervalSec`. */
+  refreshIntervalSec?: number | null;
+  /** Pass `null` to revert to default watchPaths; pass `[]` to disable trigger file watching. */
+  watchPaths?: string[] | null;
 }
 
 const EMPTY_INPUT: Record<string, never> = {};
@@ -74,12 +84,15 @@ export function useModelSyncController(hostId: string) {
   const getStatus = useRpc(statusRpc);
   const preview = useRpc(previewRpc);
   const sync = useRpc(syncRpc);
+  const refresh = useRpc(refreshRpc);
+  const clearOverride = useRpc(clearOverrideRpc);
 
   const [openProviderId, setOpenProviderId] = useState<SyncProvider | null>(null);
   const [activeTabByProvider, setActiveTabByProvider] = useState<Partial<Record<SyncProvider, InspectorTab>>>({});
   const [resultsByProvider, setResultsByProvider] = useState<Partial<Record<SyncProvider, ProviderOperationEntry>>>({});
   const [lastBatchProviders, setLastBatchProviders] = useState<SyncProvider[] | null>(null);
   const [pendingConfirmation, setPendingConfirmation] = useState<PendingSyncConfirmation | null>(null);
+  const [pendingClearProvider, setPendingClearProvider] = useState<SyncProvider | null>(null);
 
   const [settingsAction, setSettingsAction] = useState<"save" | "reload" | "reset" | null>(null);
   const [savingGlobal, setSavingGlobal] = useState(false);
@@ -90,12 +103,10 @@ export function useModelSyncController(hostId: string) {
 
   const statusQueryKey = useMemo(() => ["model-sync", "status", hostId] as const, [hostId]);
 
-  // Live subscription writes directly into the React Query cache so manual refresh / refetch always wins when newer.
   const subscriptionState = useSubscription(statusSubscription, EMPTY_INPUT, (event) => {
     queryClient.setQueryData<StatusSnapshot>(statusQueryKey, event);
   });
 
-  // Initial fetch + manual refresh / disconnected fallback (no 3-second polling!).
   const statusQuery = useQuery({
     queryKey: statusQueryKey,
     queryFn: () => getStatus(EMPTY_INPUT),
@@ -123,13 +134,11 @@ export function useModelSyncController(hostId: string) {
     networkMode: "always",
   });
 
-  // Hydrate cached diffs from server snapshot (e.g. background preview or reopen).
   useEffect(() => {
     if (!snapshot?.lastResults) return;
     setResultsByProvider((prev) => mergeServerCachedResults(prev, snapshot.lastResults));
   }, [snapshot?.lastResults]);
 
-  // Automatically refresh Paseo catalogs whenever server catalogVersion increments.
   const refetchCurrentConfig = currentConfig.refetch;
   const refetchProviderSnapshot = providerSnapshot.refetch;
   const lastCatalogVersionRef = useRef<number | undefined>(undefined);
@@ -147,9 +156,13 @@ export function useModelSyncController(hostId: string) {
   const operation = useMutation({
     mutationFn: async ({ kind, provider }: OperationRequest): Promise<OperationResult> => {
       const input = provider ? { provider } : {};
-      return kind === "preview"
-        ? { kind, data: await preview(input) }
-        : { kind, data: await sync(input) };
+      if (kind === "preview") {
+        return { kind, data: await preview(input) };
+      }
+      if (kind === "sync") {
+        return { kind, data: await sync(input) };
+      }
+      return { kind, data: await refresh(input) };
     },
     retry: false,
     networkMode: "always",
@@ -160,13 +173,23 @@ export function useModelSyncController(hostId: string) {
 
       setResultsByProvider((prev) => {
         const next = { ...prev };
-        for (const item of result.data.results) {
-          next[item.provider] = {
-            kind: result.kind,
-            dryRun: result.kind === "preview" ? true : result.data.dryRun,
-            result: item,
-            updatedAt: now,
-          };
+        if (result.kind === "preview") {
+          for (const item of result.data.results) {
+            next[item.provider] = { kind: "preview", dryRun: true, result: item, updatedAt: now };
+          }
+        } else if (result.kind === "sync") {
+          for (const item of result.data.results) {
+            next[item.provider] = {
+              kind: "sync",
+              dryRun: result.data.dryRun,
+              result: item,
+              updatedAt: now,
+            };
+          }
+        } else {
+          for (const item of result.data.results) {
+            next[item.provider] = { kind: "refresh", dryRun: false, result: item, updatedAt: now };
+          }
         }
         return next;
       });
@@ -176,11 +199,14 @@ export function useModelSyncController(hostId: string) {
         setActiveTabByProvider((prev) => ({ ...prev, [target]: "diff" }));
       } else if (result.kind === "preview") {
         setLastBatchProviders(result.data.results.map((item) => item.provider));
-      } else {
+      } else if (result.kind === "sync") {
         setLastBatchProviders(null);
       }
 
-      if (result.kind === "sync" && !result.data.dryRun) {
+      if (
+        (result.kind === "sync" && !result.data.dryRun) ||
+        result.kind === "refresh"
+      ) {
         void currentConfig.refetch();
         void providerSnapshot.refetch();
       }
@@ -190,6 +216,70 @@ export function useModelSyncController(hostId: string) {
     },
     onSettled: () => {
       actionLock.current = false;
+      if (subscriptionState.status !== "live") {
+        void statusQuery.refetch();
+      }
+    },
+  });
+
+  const clearOverrideMutation = useMutation({
+    mutationFn: async ({
+      provider,
+      refreshAfter,
+    }: {
+      provider: SyncProvider;
+      refreshAfter: boolean;
+    }): Promise<ClearOverrideOutput> => clearOverride({ provider, refresh: refreshAfter }),
+    retry: false,
+    networkMode: "always",
+    onSuccess: (result, variables) => {
+      const now = Date.now();
+      if (result.status === "error") {
+        toast.error(errorMessage({ diagnostic: result.error }, translate));
+        return;
+      }
+      if (result.status === "skipped") {
+        toast.show(errorMessage({ diagnostic: result.reason }, translate), { variant: "info" });
+        return;
+      }
+
+      if (result.refreshResult) {
+        setResultsByProvider((prev) => ({
+          ...prev,
+          [variables.provider]: {
+            kind: "refresh",
+            dryRun: false,
+            result: result.refreshResult!,
+            updatedAt: now,
+          },
+        }));
+        setActiveTabByProvider((prev) => ({ ...prev, [variables.provider]: "diff" }));
+        if (result.refreshResult.status === "error") {
+          toast.show(t("toast.overrideClearedRefreshFailed"), { variant: "warning" });
+        } else {
+          toast.show(t("toast.overrideClearedRefreshed"), { variant: "success" });
+        }
+      } else if (result.written) {
+        setResultsByProvider((prev) => {
+          if (!prev[variables.provider]) return prev;
+          const next = { ...prev };
+          delete next[variables.provider];
+          return next;
+        });
+        toast.show(t("toast.overrideCleared"), { variant: "success" });
+      } else {
+        toast.show(t("toast.overrideAlreadyClear"), { variant: "info" });
+      }
+
+      void currentConfig.refetch();
+      void providerSnapshot.refetch();
+    },
+    onError: (error) => {
+      toast.error(errorMessage(error, translate));
+    },
+    onSettled: () => {
+      actionLock.current = false;
+      setPendingClearProvider(null);
       if (subscriptionState.status !== "live") {
         void statusQuery.refetch();
       }
@@ -219,15 +309,18 @@ export function useModelSyncController(hostId: string) {
     (saveFailed ? t("settingsState.saveFailedFallback") : null);
 
   const settingsBusy = settings.saving || settingsAction !== null;
-  const operationBusy = operation.isPending;
-  const globalActionsDisabled =
+  const operationBusy = operation.isPending || clearOverrideMutation.isPending;
+
+  const commonDisabled =
     settingsBusy ||
     operationBusy ||
     !values ||
-    roster.activeSyncableIds.length === 0 ||
     (!snapshot && statusQuery.isPending) ||
     Boolean(snapshot?.settingsError) ||
     Boolean(saveError);
+
+  const fileSyncActionsDisabled = commonDisabled || roster.activeFileSyncIds.length === 0;
+  const discoveryActionsDisabled = commonDisabled || roster.activeDiscoveryRefreshIds.length === 0;
 
   const isRefreshing =
     statusQuery.isFetching || currentConfig.isFetching || providerSnapshot.isFetching;
@@ -281,6 +374,14 @@ export function useModelSyncController(hostId: string) {
     await persistPreferences({ autoSyncMode });
   }
 
+  async function setAutoRefreshEnabled(autoRefreshEnabled: boolean): Promise<void> {
+    await persistPreferences({ autoRefreshEnabled });
+  }
+
+  async function setDefaultRefreshIntervalSec(defaultRefreshIntervalSec: number): Promise<void> {
+    await persistPreferences({ defaultRefreshIntervalSec });
+  }
+
   async function saveProvider(provider: SyncProvider, patch: ProviderSourcePatch): Promise<boolean> {
     if (settings.status !== "ready") return false;
     const row = roster.all.find((item) => item.provider === provider);
@@ -292,12 +393,25 @@ export function useModelSyncController(hostId: string) {
     if (patch.enabled !== undefined) {
       nextProvider.enabled = patch.enabled;
     }
+    if (patch.strategy !== undefined) {
+      if (patch.strategy === null) {
+        delete nextProvider.strategy;
+      } else {
+        nextProvider.strategy = patch.strategy;
+        if (
+          nextProvider.enabled === undefined &&
+          row.effectiveStrategy === "inspect-only" &&
+          patch.strategy !== "inspect-only"
+        ) {
+          nextProvider.enabled = true;
+        }
+      }
+    }
     if (patch.sourceFormat !== undefined) {
       if (patch.sourceFormat === null) {
         delete nextProvider.sourceFormat;
       } else {
         nextProvider.sourceFormat = patch.sourceFormat;
-        // Binding an explicit format on a catalog-only agent enables syncing by default.
         if (nextProvider.enabled === undefined && !row.status.syncable) {
           nextProvider.enabled = true;
         }
@@ -311,12 +425,29 @@ export function useModelSyncController(hostId: string) {
         delete nextProvider.sourcePath;
       }
     }
+    if (patch.refreshIntervalSec !== undefined) {
+      if (patch.refreshIntervalSec === null) {
+        delete nextProvider.refreshIntervalSec;
+      } else {
+        nextProvider.refreshIntervalSec = patch.refreshIntervalSec;
+      }
+    }
+    if (patch.watchPaths !== undefined) {
+      if (patch.watchPaths === null) {
+        delete nextProvider.watchPaths;
+      } else {
+        nextProvider.watchPaths = [...patch.watchPaths];
+      }
+    }
 
     const nextProviders = { ...(settings.values.providers ?? {}) };
     if (
       nextProvider.enabled === undefined &&
+      nextProvider.strategy === undefined &&
       nextProvider.sourceFormat === undefined &&
-      nextProvider.sourcePath === undefined
+      nextProvider.sourcePath === undefined &&
+      nextProvider.refreshIntervalSec === undefined &&
+      nextProvider.watchPaths === undefined
     ) {
       delete nextProviders[provider];
     } else {
@@ -326,7 +457,11 @@ export function useModelSyncController(hostId: string) {
     const saved = await persistPreferences({ providers: nextProviders }, { provider });
     if (
       saved &&
-      (patch.enabled === false || patch.sourceFormat !== undefined || patch.sourcePath !== undefined)
+      (patch.enabled === false ||
+        patch.strategy !== undefined ||
+        patch.sourceFormat !== undefined ||
+        patch.sourcePath !== undefined ||
+        patch.watchPaths !== undefined)
     ) {
       setResultsByProvider((prev) => {
         if (!prev[provider]) return prev;
@@ -339,7 +474,13 @@ export function useModelSyncController(hostId: string) {
   }
 
   async function resetProviderToAuto(provider: SyncProvider): Promise<boolean> {
-    return saveProvider(provider, { sourceFormat: null, sourcePath: null });
+    return saveProvider(provider, {
+      strategy: null,
+      sourceFormat: null,
+      sourcePath: null,
+      refreshIntervalSec: null,
+      watchPaths: null,
+    });
   }
 
   async function reloadSettings() {
@@ -372,6 +513,7 @@ export function useModelSyncController(hostId: string) {
         setLastBatchProviders(null);
         setResultsByProvider({});
         setPendingConfirmation(null);
+        setPendingClearProvider(null);
         refreshAll();
         toast.show(t("toast.settingsReset"), { variant: "info" });
       } else {
@@ -390,10 +532,15 @@ export function useModelSyncController(hostId: string) {
     if (provider) {
       const row = roster.all.find((item) => item.provider === provider);
       if (!row || !row.effectiveEnabled || row.status.disabledInPaseo) return;
-    } else if (roster.activeSyncableIds.length === 0) {
+      if (kind === "refresh" && row.effectiveStrategy !== "discovery-refresh") return;
+      if ((kind === "preview" || kind === "sync") && row.effectiveStrategy !== "file-sync") return;
+    } else if (kind === "refresh") {
+      if (roster.activeDiscoveryRefreshIds.length === 0) return;
+    } else if (roster.activeFileSyncIds.length === 0) {
       return;
     }
     setPendingConfirmation(null);
+    setPendingClearProvider(null);
     actionLock.current = true;
     operation.mutate({ kind, provider });
   }
@@ -403,7 +550,7 @@ export function useModelSyncController(hostId: string) {
   }
 
   function requestSync(provider?: SyncProvider, options?: { skipConfirm?: boolean }) {
-    const targets = provider ? [provider] : roster.activeSyncableIds;
+    const targets = provider ? [provider] : roster.activeFileSyncIds;
     if (targets.length === 0) return;
     if (!options?.skipConfirm) {
       const evaluation = evaluateSyncConfirmation(targets, resultsByProvider);
@@ -417,6 +564,27 @@ export function useModelSyncController(hostId: string) {
       }
     }
     executeNow("sync", provider);
+  }
+
+  function requestRefresh(provider?: SyncProvider) {
+    executeNow("refresh", provider);
+  }
+
+  function requestClearOverride(provider: SyncProvider) {
+    if (actionLock.current || operationBusy || settingsBusy || !values || Boolean(saveError)) return;
+    setPendingConfirmation(null);
+    setPendingClearProvider(provider);
+  }
+
+  function confirmClearOverride(refreshAfter = true) {
+    if (!pendingClearProvider || actionLock.current || operationBusy || settingsBusy) return;
+    const provider = pendingClearProvider;
+    actionLock.current = true;
+    clearOverrideMutation.mutate({ provider, refreshAfter });
+  }
+
+  function cancelClearOverride() {
+    setPendingClearProvider(null);
   }
 
   function confirmPendingSync() {
@@ -439,6 +607,10 @@ export function useModelSyncController(hostId: string) {
     );
   }
 
+  function isClearingOverride(provider: SyncProvider): boolean {
+    return clearOverrideMutation.isPending && clearOverrideMutation.variables?.provider === provider;
+  }
+
   function activeTabFor(provider: SyncProvider): InspectorTab {
     return activeTabByProvider[provider] ?? "current";
   }
@@ -449,6 +621,7 @@ export function useModelSyncController(hostId: string) {
 
   function openProvider(provider: SyncProvider, initialTab?: InspectorTab) {
     setPendingConfirmation(null);
+    setPendingClearProvider(null);
     if (initialTab) {
       setTabFor(provider, initialTab);
     }
@@ -457,6 +630,7 @@ export function useModelSyncController(hostId: string) {
 
   function closeProvider() {
     setPendingConfirmation((prev) => (prev?.scope === "single" ? null : prev));
+    setPendingClearProvider(null);
     setOpenProviderId(null);
   }
 
@@ -484,6 +658,11 @@ export function useModelSyncController(hostId: string) {
     cancelConfirmation: () => setPendingConfirmation(null),
     confirmPendingSync,
     previewBeforeConfirming,
+    pendingClearProvider,
+    requestClearOverride,
+    confirmClearOverride,
+    cancelClearOverride,
+    isClearingOverride,
     settingsBusy,
     savingGlobal,
     savingProviderId,
@@ -491,8 +670,11 @@ export function useModelSyncController(hostId: string) {
     isRefreshing,
     settingsAction,
     saveError,
-    globalActionsDisabled,
+    fileSyncActionsDisabled,
+    discoveryActionsDisabled,
     setAutoSyncMode,
+    setAutoRefreshEnabled,
+    setDefaultRefreshIntervalSec,
     saveProvider,
     resetProviderToAuto,
     reloadSettings,
@@ -500,6 +682,7 @@ export function useModelSyncController(hostId: string) {
     refreshAll,
     requestPreview,
     requestSync,
+    requestRefresh,
     isPendingOperation,
   };
 }

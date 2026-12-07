@@ -9,6 +9,7 @@ import {
   type PaseoModel,
   type PreviewModel,
 } from "../../shared/model";
+import type { CatalogStrategy } from "../../shared/settings";
 import { filterModels, type ProviderCatalogState } from "../catalog";
 import { formatDiagnostic, type TranslateFn } from "../diagnostics";
 import {
@@ -271,23 +272,31 @@ function SegmentedPill({
 
 export function CurrentCatalogView({
   catalog,
-  syncable,
+  strategy,
   loading,
   error,
+  locale,
   onRetry,
   canPreview,
   previewPending,
   onPreview,
+  canRefresh,
+  refreshPending,
+  onRefresh,
   theme,
 }: {
   catalog: ProviderCatalogState;
-  syncable: boolean;
+  strategy: CatalogStrategy;
   loading: boolean;
   error?: string;
+  locale: string;
   onRetry: () => void;
   canPreview: boolean;
   previewPending: boolean;
   onPreview: () => void;
+  canRefresh: boolean;
+  refreshPending: boolean;
+  onRefresh: () => void;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
@@ -342,6 +351,39 @@ export function CurrentCatalogView({
           ? { label: t("catalog.sourceInvalid"), tone: "danger" }
           : { label: t("catalog.sourceEmpty"), tone: "muted" };
 
+  const fetchedTime =
+    catalog.sourceKind === "discovered" && catalog.paseoFetchedAt
+      ? formatTimestamp(catalog.paseoFetchedAt, locale)
+      : undefined;
+
+  const emptyHint =
+    strategy === "inspect-only"
+      ? t("catalog.emptyInspectOnlyHint")
+      : strategy === "discovery-refresh"
+        ? t("catalog.emptyDiscoveryHint")
+        : catalog.hasExplicitEmptyModels
+          ? t("catalog.explicitEmptyNotice")
+          : t("catalog.emptyHint");
+
+  const emptyAction =
+    strategy === "discovery-refresh" && canRefresh
+      ? {
+          label: refreshPending ? t("detail.refreshingNow") : t("catalog.runRefreshAction"),
+          icon: "refresh-cw" as const,
+          busy: refreshPending,
+          disabled: refreshPending,
+          onPress: onRefresh,
+        }
+      : strategy === "file-sync" && canPreview
+        ? {
+            label: previewPending ? t("overview.previewing") : t("catalog.runPreviewAction"),
+            icon: "eye" as const,
+            busy: previewPending,
+            disabled: previewPending,
+            onPress: onPreview,
+          }
+        : undefined;
+
   return (
     <View style={{ gap: 10 }}>
       <View
@@ -366,6 +408,11 @@ export function CurrentCatalogView({
               style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}
             >
               · {t("catalog.defaultModelMeta", { model: catalog.defaultModel.label })}
+            </Text>
+          ) : null}
+          {fetchedTime ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+              · {t("results.refreshFetchedAt", { time: fetchedTime })}
             </Text>
           ) : null}
         </View>
@@ -500,24 +547,8 @@ export function CurrentCatalogView({
             <EmptyPanel
               icon="layers"
               title={t("catalog.emptyTitle")}
-              hint={
-                !syncable
-                  ? t("catalog.emptyCatalogOnlyHint")
-                  : catalog.hasExplicitEmptyModels
-                    ? t("catalog.explicitEmptyNotice")
-                    : t("catalog.emptyHint")
-              }
-              action={
-                canPreview
-                  ? {
-                      label: previewPending ? t("overview.previewing") : t("catalog.runPreviewAction"),
-                      icon: "eye",
-                      busy: previewPending,
-                      disabled: previewPending,
-                      onPress: onPreview,
-                    }
-                  : undefined
-              }
+              hint={emptyHint}
+              action={emptyAction}
               theme={theme}
             />
           ) : filteredEffective.length > 0 ? (
@@ -547,27 +578,35 @@ export function CurrentCatalogView({
 
 export function DiffResultView({
   entry,
-  syncable,
+  strategy,
   enabled,
   canPreview,
   canApply,
+  canRefresh,
   previewPending,
   syncPending,
+  refreshPending,
   locale,
   onPreview,
   onApply,
+  onRefresh,
+  onRequestClearOverride,
   theme,
 }: {
   entry?: ProviderOperationEntry;
-  syncable: boolean;
+  strategy: CatalogStrategy;
   enabled: boolean;
   canPreview: boolean;
   canApply: boolean;
+  canRefresh: boolean;
   previewPending: boolean;
   syncPending: boolean;
+  refreshPending: boolean;
   locale: string;
   onPreview: () => void;
   onApply: () => void;
+  onRefresh: () => void;
+  onRequestClearOverride?: () => void;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
@@ -583,19 +622,41 @@ export function DiffResultView({
   );
 
   if (!entry) {
+    if (strategy === "discovery-refresh") {
+      return (
+        <EmptyPanel
+          icon="refresh-cw"
+          title={t("catalog.noRefreshTitle")}
+          hint={enabled ? t("catalog.noRefreshHint") : t("catalog.noRefreshDisabledHint")}
+          action={
+            enabled
+              ? {
+                  label: refreshPending ? t("detail.refreshingNow") : t("catalog.runRefreshAction"),
+                  icon: "refresh-cw",
+                  disabled: !canRefresh,
+                  busy: refreshPending,
+                  onPress: onRefresh,
+                }
+              : undefined
+          }
+          theme={theme}
+        />
+      );
+    }
+
     return (
       <EmptyPanel
         icon="eye"
         title={t("catalog.noPreviewTitle")}
         hint={
-          !syncable
-            ? t("catalog.noPreviewCatalogOnlyHint")
+          strategy === "inspect-only"
+            ? t("catalog.noInspectDiffHint")
             : enabled
               ? t("catalog.noPreviewHint")
               : t("catalog.noPreviewDisabledHint")
         }
         action={
-          syncable && enabled
+          strategy === "file-sync" && enabled
             ? {
                 label: previewPending ? t("overview.previewing") : t("catalog.runPreviewAction"),
                 icon: "eye",
@@ -634,9 +695,15 @@ export function DiffResultView({
 
   const { counts } = result;
   const hasChanges = hasPreviewChanges(result);
-  const changeNotices = resultChangeNotices(result, outcome.isPreview);
+  const changeNotices = outcome.isRefresh ? [] : resultChangeNotices(result, outcome.isPreview);
   const totalModels = result.models.length;
   const showSearch = totalModels > SEARCH_THRESHOLD;
+  const fetchedAt =
+    outcome.isRefresh && "fetchedAt" in result && result.fetchedAt
+      ? formatTimestamp(result.fetchedAt, locale)
+      : undefined;
+  const maskedByStaticOverride =
+    outcome.isRefresh && "maskedByStaticOverride" in result && result.maskedByStaticOverride;
 
   const filterPills: { kind: DiffFilterKind; label: string }[] = [
     { kind: "all", label: t("results.filterAll", { count: totalModels }) },
@@ -645,6 +712,14 @@ export function DiffResultView({
     ...(counts.removed > 0 ? [{ kind: "removed" as const, label: t("results.filterRemoved", { count: counts.removed }) }] : []),
     ...(counts.unchanged > 0 ? [{ kind: "unchanged" as const, label: t("results.filterUnchanged", { count: counts.unchanged }) }] : []),
   ];
+
+  const headerInfo = outcome.isRefresh
+    ? fetchedAt
+      ? `${t("results.refreshInfo")} · ${t("results.refreshFetchedAt", { time: fetchedAt })}`
+      : t("results.refreshInfo")
+    : outcome.isPreview
+      ? t("results.previewInfo")
+      : t("results.syncInfo");
 
   return (
     <View style={{ gap: 10 }}>
@@ -660,13 +735,30 @@ export function DiffResultView({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 }}>
           <Badge label={t(`results.${outcome.key}`)} tone={outcome.tone} size="md" pill theme={theme} />
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
-            {outcome.isPreview ? t("results.previewInfo") : t("results.syncInfo")}
+            {headerInfo}
           </Text>
         </View>
         {timestamp ? (
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{timestamp}</Text>
         ) : null}
       </View>
+
+      {maskedByStaticOverride ? (
+        <Callout
+          tone="warning"
+          message={t("results.refreshMaskedNotice")}
+          action={
+            onRequestClearOverride
+              ? {
+                  label: t("detail.clearOverrideAction"),
+                  icon: "trash-2",
+                  onPress: onRequestClearOverride,
+                }
+              : undefined
+          }
+          theme={theme}
+        />
+      ) : null}
 
       {outcome.isPreview && hasChanges ? (
         <View
@@ -709,7 +801,15 @@ export function DiffResultView({
       ) : null}
 
       {totalModels === 0 ? (
-        <Callout tone="warning" message={t("results.noModelsInSource")} theme={theme} />
+        <Callout
+          tone="warning"
+          message={
+            outcome.isRefresh
+              ? t("results.noModelsInDiscovery")
+              : t("results.noModelsInSource")
+          }
+          theme={theme}
+        />
       ) : (
         <View style={{ gap: 8 }}>
           {filterPills.length > 2 ? (
@@ -739,7 +839,11 @@ export function DiffResultView({
           {filterKind === "all" && !hasChanges && !showUnchanged && !search.trim() ? (
             <Callout
               tone="success"
-              message={t("catalog.allUnchangedBanner", { count: counts.unchanged })}
+              message={
+                outcome.isRefresh
+                  ? t("catalog.allRefreshUnchangedBanner", { count: counts.unchanged })
+                  : t("catalog.allUnchangedBanner", { count: counts.unchanged })
+              }
               theme={theme}
             />
           ) : null}

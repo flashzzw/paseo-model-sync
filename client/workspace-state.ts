@@ -7,8 +7,11 @@ import type {
   SyncProviderStatus,
 } from "../shared/rpc";
 import {
+  DEFAULT_REFRESH_INTERVAL_SEC,
+  effectiveRefreshIntervalSec,
   isProviderSyncEnabled,
   providerPreferences,
+  type CatalogStrategy,
   type ModelSyncPreferences,
   type SourceFormatId,
   type SyncProvider,
@@ -17,16 +20,20 @@ import { summarizeCatalogCounts, type ProviderCatalogState } from "./catalog";
 import type { TranslateFn } from "./diagnostics";
 import { describeProviderOutcome, phaseTone, type ProviderOperationEntry, type StatusTone } from "./format";
 
-export type RosterGroupKind = "syncable" | "catalogOnly" | "disabledInPaseo";
+export type RosterGroupKind = "fileSync" | "discoveryRefresh" | "inspectOnly" | "disabledInPaseo";
 export type DiffFilterKind = "all" | ModelChangeKind;
 
 export interface ProviderRowViewModel {
   readonly status: SyncProviderStatus;
   readonly provider: SyncProvider;
-  /** Synchronously merged with local `settings.values` so switches never bounce on save. */
+  /** Synchronously merged with local `settings.values` so strategy & switches never bounce on save. */
+  readonly effectiveStrategy: CatalogStrategy;
   readonly effectiveEnabled: boolean;
   readonly effectiveSourceFormat?: SourceFormatId;
   readonly effectiveSourcePath?: string;
+  readonly effectiveRefreshIntervalSec: number;
+  readonly effectiveWatchPathsOverride?: readonly string[];
+  readonly effectiveStaticOverrideMasking: boolean;
   readonly group: RosterGroupKind;
   readonly needsAttention: boolean;
   readonly dotTone: StatusTone;
@@ -36,10 +43,13 @@ export interface ProviderRowViewModel {
 
 export interface WorkspaceRoster {
   readonly all: ProviderRowViewModel[];
-  readonly syncable: ProviderRowViewModel[];
-  readonly catalogOnly: ProviderRowViewModel[];
+  readonly fileSync: ProviderRowViewModel[];
+  readonly discoveryRefresh: ProviderRowViewModel[];
+  readonly inspectOnly: ProviderRowViewModel[];
   readonly disabledInPaseo: ProviderRowViewModel[];
-  readonly activeSyncableIds: SyncProvider[];
+  readonly activeFileSyncIds: SyncProvider[];
+  readonly activeDiscoveryRefreshIds: SyncProvider[];
+  readonly maskedProviders: ProviderRowViewModel[];
   readonly totalEffectiveModels: number;
 }
 
@@ -66,6 +76,11 @@ export interface OverridePathValidation {
   readonly issue?: "required" | "absolute" | "format";
 }
 
+export interface WatchPathsValidation {
+  readonly paths: string[];
+  readonly invalidPath?: string;
+}
+
 const KNOWN_BUILTIN_LABELS = new Set([
   "claude",
   "codex",
@@ -85,9 +100,20 @@ export function resolveProviderLabel(
   return status.provider;
 }
 
+function looksLikeAbsolutePath(value: string, platform: HostPlatform): boolean {
+  if (value.includes("\0") || /^[/\\]{2}[.?][/\\]/.test(value)) return false;
+  return (
+    value.startsWith("~/") ||
+    value.startsWith("/") ||
+    (platform === "win32" && value.startsWith("~\\")) ||
+    /^[a-zA-Z]:[/\\]/.test(value) ||
+    /^\\\\[^\\]+\\[^\\]+/.test(value)
+  );
+}
+
 /**
  * Pure Workspace State derivation: merges live server StatusSnapshot with local settings.values
- * synchronously (eliminating switch flicker) and partitions agents into 3 clean roster groups.
+ * synchronously (eliminating switch & strategy flicker) and partitions agents into 4 roster groups.
  */
 export function deriveWorkspaceRoster(
   snapshot: StatusSnapshot | undefined,
@@ -97,56 +123,101 @@ export function deriveWorkspaceRoster(
 ): WorkspaceRoster {
   const providers = snapshot?.providers ?? [];
   const all: ProviderRowViewModel[] = [];
-  const syncable: ProviderRowViewModel[] = [];
-  const catalogOnly: ProviderRowViewModel[] = [];
+  const fileSync: ProviderRowViewModel[] = [];
+  const discoveryRefresh: ProviderRowViewModel[] = [];
+  const inspectOnly: ProviderRowViewModel[] = [];
   const disabledInPaseo: ProviderRowViewModel[] = [];
-  const activeSyncableIds: SyncProvider[] = [];
+  const activeFileSyncIds: SyncProvider[] = [];
+  const activeDiscoveryRefreshIds: SyncProvider[] = [];
+  const maskedProviders: ProviderRowViewModel[] = [];
 
   for (const status of providers) {
     const provider = status.provider;
     const pref = preferences ? providerPreferences(preferences, provider) : undefined;
     const effectiveSourceFormat = pref?.sourceFormat ?? status.sourceFormat;
     const effectiveSourcePath = pref?.sourcePath;
-    const effectiveSyncable = status.syncable || effectiveSourceFormat !== undefined;
+
+    const effectiveStrategy: CatalogStrategy =
+      pref?.strategy ??
+      (pref?.sourceFormat !== undefined || pref?.sourcePath !== undefined
+        ? "file-sync"
+        : status.strategy);
+
+    const effectiveRefreshIntervalSecValue = preferences
+      ? effectiveRefreshIntervalSec(preferences, provider)
+      : status.refreshIntervalSec ?? DEFAULT_REFRESH_INTERVAL_SEC;
+
+    const effectiveWatchPathsOverride = pref?.watchPaths;
+    const effectiveSyncable =
+      effectiveStrategy === "file-sync" && (status.syncable || effectiveSourceFormat !== undefined);
+    const effectiveRefreshable = effectiveStrategy === "discovery-refresh";
+
+    const effectiveDefaultEnabled =
+      effectiveStrategy === status.strategy
+        ? status.defaultEnabled
+        : effectiveStrategy === "inspect-only"
+          ? false
+          : status.availableInPaseo;
+
     const effectiveEnabled =
       !status.disabledInPaseo &&
-      effectiveSyncable &&
+      (effectiveSyncable || effectiveRefreshable) &&
       (preferences
-        ? isProviderSyncEnabled(preferences, provider, status.defaultEnabled)
+        ? isProviderSyncEnabled(preferences, provider, effectiveDefaultEnabled)
         : status.enabled);
+
+    const catalog = catalogs[provider];
+    const staticModelsCount =
+      catalog?.configured.state === "configured"
+        ? catalog.configured.models.length
+        : status.staticOverrideModelsCount;
+    const effectiveStaticOverrideMasking =
+      !status.disabledInPaseo && effectiveStrategy === "discovery-refresh" && staticModelsCount > 0;
 
     const group: RosterGroupKind = status.disabledInPaseo
       ? "disabledInPaseo"
-      : effectiveSyncable
-        ? "syncable"
-        : "catalogOnly";
+      : effectiveStrategy === "file-sync"
+        ? "fileSync"
+        : effectiveStrategy === "discovery-refresh"
+          ? "discoveryRefresh"
+          : "inspectOnly";
 
-    const catalog = catalogs[provider];
     const operation = resultsByProvider[provider];
     const phase = status.runtime.phase;
     const needsAttention =
       !status.disabledInPaseo &&
-      effectiveSyncable &&
-      (status.sourceOrigin === "unresolved" || phase === "error" || phase === "paused");
+      (effectiveStaticOverrideMasking ||
+        (effectiveStrategy === "file-sync" &&
+          (status.sourceOrigin === "unresolved" || phase === "error" || phase === "paused")) ||
+        (effectiveStrategy === "discovery-refresh" &&
+          (status.watchDiagnostic !== undefined || phase === "error" || phase === "paused")));
 
     const dotTone: StatusTone = status.disabledInPaseo
       ? "muted"
       : catalog?.sourceKind === "invalid"
         ? "danger"
-        : status.sourceOrigin === "unresolved"
+        : effectiveStaticOverrideMasking
           ? "warning"
-          : !effectiveSyncable
-            ? "muted"
-            : operation && operation.result.status === "error"
+          : effectiveStrategy === "file-sync" && status.sourceOrigin === "unresolved"
+            ? "warning"
+            : effectiveStrategy === "discovery-refresh" && status.watchDiagnostic !== undefined
               ? "danger"
-              : phaseTone(phase, effectiveEnabled);
+              : effectiveStrategy === "inspect-only"
+                ? "muted"
+                : operation && operation.result.status === "error"
+                  ? "danger"
+                  : phaseTone(phase, effectiveEnabled);
 
     const row: ProviderRowViewModel = {
       status,
       provider,
+      effectiveStrategy,
       effectiveEnabled,
       effectiveSourceFormat,
       effectiveSourcePath,
+      effectiveRefreshIntervalSec: effectiveRefreshIntervalSecValue,
+      effectiveWatchPathsOverride,
+      effectiveStaticOverrideMasking,
       group,
       needsAttention,
       dotTone,
@@ -155,23 +226,33 @@ export function deriveWorkspaceRoster(
     };
 
     all.push(row);
+    if (effectiveStaticOverrideMasking) {
+      maskedProviders.push(row);
+    }
+
     if (group === "disabledInPaseo") {
       disabledInPaseo.push(row);
-    } else if (group === "syncable") {
-      syncable.push(row);
-      if (effectiveEnabled) activeSyncableIds.push(provider);
+    } else if (group === "fileSync") {
+      fileSync.push(row);
+      if (effectiveEnabled && effectiveSyncable) activeFileSyncIds.push(provider);
+    } else if (group === "discoveryRefresh") {
+      discoveryRefresh.push(row);
+      if (effectiveEnabled) activeDiscoveryRefreshIds.push(provider);
     } else {
-      catalogOnly.push(row);
+      inspectOnly.push(row);
     }
   }
 
   const counts = summarizeCatalogCounts(catalogs, providers.map((item) => item.provider));
   return {
     all,
-    syncable,
-    catalogOnly,
+    fileSync,
+    discoveryRefresh,
+    inspectOnly,
     disabledInPaseo,
-    activeSyncableIds,
+    activeFileSyncIds,
+    activeDiscoveryRefreshIds,
+    maskedProviders,
     totalEffectiveModels: counts.effectiveCount,
   };
 }
@@ -187,6 +268,7 @@ export function filterRosterRows(
     const label = resolveProviderLabel(row.status, t).toLowerCase();
     if (label.includes(needle)) return true;
     if (row.provider.toLowerCase().includes(needle)) return true;
+    if (row.effectiveStrategy.toLowerCase().includes(needle)) return true;
     if (row.effectiveSourceFormat?.toLowerCase().includes(needle)) return true;
     if (row.status.baseProvider?.toLowerCase().includes(needle)) return true;
     return false;
@@ -210,12 +292,14 @@ export function mergeServerCachedResults(
     const ts = Number.isNaN(updatedAt) ? 0 : updatedAt;
     const existing = next[provider];
     if (existing && existing.updatedAt >= ts) continue;
-    next[provider] = {
-      kind: cached.kind,
-      dryRun: cached.kind === "preview",
-      result: cached.result,
-      updatedAt: ts,
-    };
+
+    if (cached.kind === "preview") {
+      next[provider] = { kind: "preview", dryRun: true, result: cached.result, updatedAt: ts };
+    } else if (cached.kind === "sync") {
+      next[provider] = { kind: "sync", dryRun: false, result: cached.result, updatedAt: ts };
+    } else {
+      next[provider] = { kind: "refresh", dryRun: false, result: cached.result, updatedAt: ts };
+    }
     changed = true;
   }
 
@@ -223,7 +307,7 @@ export function mergeServerCachedResults(
 }
 
 /**
- * Evaluates whether a manual Sync click requires lightweight confirmation:
+ * Evaluates whether a manual file-sync click requires lightweight confirmation:
  * - Already previewed with zero removals / zero overlay clear / non-empty source → direct apply.
  * - Unpreviewed target(s) → confirm before replacing Paseo models.
  * - Previewed target(s) with removed models, additionalModels cleanup, or empty catalog → confirm.
@@ -248,7 +332,7 @@ export function evaluateSyncConfirmation(
     }
     const ok = entry.result;
     removed += ok.counts.removed;
-    if (ok.clearsAdditionalModels) clearsOverlay = true;
+    if ("clearsAdditionalModels" in ok && ok.clearsAdditionalModels) clearsOverlay = true;
     if (ok.models.filter((item) => item.change !== "removed").length === 0) {
       emptiesCatalog = true;
     }
@@ -281,7 +365,7 @@ export function evaluateSyncConfirmation(
 
 /**
  * Computes the summary for the compact "Apply all pending changes" bar above the roster when
- * a batch preview produced unapplied diffs across one or more agents.
+ * a batch file-sync preview produced unapplied diffs across one or more agents.
  */
 export function summarizePendingBatchPreview(
   batchProviders: readonly SyncProvider[] | null,
@@ -326,14 +410,7 @@ export function validateOverridePathHint(
     return {};
   }
 
-  const looksAbsolute =
-    trimmed.startsWith("~/") ||
-    trimmed.startsWith("/") ||
-    (platform === "win32" && trimmed.startsWith("~\\")) ||
-    /^[a-zA-Z]:[/\\]/.test(trimmed) ||
-    /^\\\\[^\\]+\\[^\\]+/.test(trimmed);
-
-  if (!looksAbsolute || trimmed.includes("\0") || /^[/\\]{2}[.?][/\\]/.test(trimmed)) {
+  if (!looksLikeAbsolutePath(trimmed, platform)) {
     return { sourcePath: trimmed, issue: "absolute" };
   }
 
@@ -346,6 +423,31 @@ export function validateOverridePathHint(
   }
 
   return { sourcePath: trimmed };
+}
+
+/**
+ * Parses and validates optional discovery trigger watch paths entered in the UI (separated by
+ * newline, semicolon, or comma). Authoritative validation still runs on the server host.
+ */
+export function validateWatchPathsInput(
+  rawText: string,
+  platform: HostPlatform = "linux",
+): WatchPathsValidation {
+  const items = rawText
+    .split(/[\r\n,;]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+
+  const unique: string[] = [];
+  for (const item of items) {
+    if (!looksLikeAbsolutePath(item, platform)) {
+      return { paths: [], invalidPath: item };
+    }
+    if (!unique.includes(item)) {
+      unique.push(item);
+    }
+  }
+  return { paths: unique };
 }
 
 export function filterDiffModels(
@@ -377,10 +479,14 @@ export function filterDiffModels(
 }
 
 export function shouldAutoExpandSourcePanel(status: SyncProviderStatus): boolean {
-  return (
-    !status.syncable ||
-    status.sourceOrigin === "unresolved" ||
-    status.sourceDiagnostic !== undefined ||
-    status.runtime.phase === "error"
-  );
+  if (status.strategy === "inspect-only") return true;
+  if (status.strategy === "file-sync") {
+    return (
+      !status.syncable ||
+      status.sourceOrigin === "unresolved" ||
+      status.sourceDiagnostic !== undefined ||
+      status.runtime.phase === "error"
+    );
+  }
+  return status.watchDiagnostic !== undefined || status.runtime.phase === "error";
 }

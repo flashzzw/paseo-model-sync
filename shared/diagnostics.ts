@@ -9,6 +9,7 @@ export const DIAGNOSTIC_CODES = [
   "paseo_non_local_host",
   "auto_discovery_failed",
   "auto_sync_failed",
+  "auto_refresh_failed",
   "file_stat_failed",
   "source_path_not_absolute",
   "source_path_invalid_format",
@@ -20,6 +21,7 @@ export const DIAGNOSTIC_CODES = [
   "source_env_invalid_profile",
   "source_inline_config_override",
   "source_unbound",
+  "watch_path_not_absolute",
   "file_missing",
   "file_read_failed",
   "invalid_json",
@@ -31,6 +33,10 @@ export const DIAGNOSTIC_CODES = [
   "provider_disabled_in_paseo",
   "provider_disabled_in_settings",
   "provider_catalog_only",
+  "provider_inspect_only",
+  "provider_not_file_sync",
+  "provider_not_discovery_refresh",
+  "static_override_masking",
   "source_changed_cancelled",
   "empty_source_paused",
   "duplicate_model_ids",
@@ -38,6 +44,9 @@ export const DIAGNOSTIC_CODES = [
   "paseo_read_failed",
   "paseo_write_failed",
   "paseo_readback_mismatch",
+  "paseo_refresh_failed",
+  "paseo_refresh_error",
+  "clear_override_failed",
 ] as const;
 
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];
