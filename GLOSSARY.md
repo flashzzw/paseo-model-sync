@@ -51,3 +51,11 @@ _Avoid_: Dry-run mode, sync mode
 **Sync Coordinator**:
 The single server-side coordinator owning **Provider** discovery, source file monitoring, serialized file-sync execution, independent discovery-refresh scheduling and concurrency control, static override cleanup, and live runtime status updates.
 _Avoid_: Sync engine, auto-sync service, background worker
+
+**Catalog Transform**:
+The shared pure pipeline (`deduplicateCatalogModels` → `sortCatalogModels` → `applyThinkingDefaults`) applied to `file-sync` catalogs before diffing and writing to Paseo, and reused by the settings UI for live preview.
+_Avoid_: Post-processor, model mapper
+
+**Session Defaults**:
+Per-**Provider** runtime defaults (`defaultModeId` for new sessions and per-model `modelThinkingDefaults`) pre-selected in draft/new-workspace composers and enforced via the server `agent.create.before` hook when unspecified by the caller, without overriding explicit choices or writing static `models` on `discovery-refresh` providers.
+_Avoid_: Forced mode, global override
