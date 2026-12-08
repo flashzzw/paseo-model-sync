@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify tag matches package.json version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag version ($TAG_VERSION) does not match package.json ($PKG_VERSION)" >&2
+            exit 1
+          fi
+
+      - name: Install dependencies (locked)
+        run: npm ci --ignore-scripts
+
+      - name: Run release checks
+        run: npm run release:check
+
+      - name: Verify Paseo production build command
+        run: npm ci --omit=dev --ignore-scripts
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          NOTES_FOOTER=$(cat <<EOF
+
+          ---
+
+          ### Install / Update
+
+          - **Paseo Registry**: Submit or update \`plugins/flashzzw/model-sync\` referencing tag \`${TAG}\` (commit \`${COMMIT_SHA}\`):
+            https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml
+          - **Direct Git install (exact tag)**:
+            \`\`\`sh
+            paseo plugin add git:${REPO} --ref ${TAG}
+            \`\`\`
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping creation."
+          else
+            gh release create "$TAG" \
+              --title "Model Sync ${TAG}" \
+              --generate-notes \
+              --notes "$NOTES_FOOTER"
+          fi

@@ -63,7 +63,7 @@ An applied file sync replaces that provider's complete model list in source orde
 
 ## Source formats and provider binding
 
-Model Sync decouples **Provider Binding** (strategy, target provider ID, refresh cadence, trigger files) from **Source Format** (how local files are discovered and parsed). See [GLOSSARY.md](./GLOSSARY.md) and [`docs/adr/`](./docs/adr/) for the architecture decisions (ADR-0001..0005).
+Model Sync decouples **Provider Binding** (strategy, target provider ID, refresh cadence, trigger files) from **Source Format** (how local files are discovered and parsed). See [GLOSSARY.md](./GLOSSARY.md) and [`docs/adr/`](./docs/adr/) for the architecture decisions (ADR-0001..0006).
 
 Default strategy & binding priority for each provider:
 1. Explicit user override (`providers.<id>.strategy`, plus optional `sourceFormat`/`sourcePath` for `file-sync` or `refreshIntervalSec`/`watchPaths` for `discovery-refresh`).
@@ -83,7 +83,14 @@ Default strategy & binding priority for each provider:
 
 Every file-sync adapter fails closed when custom wrapper scripts, inline config env vars (e.g. `OPENCODE_CONFIG_CONTENT`), or explicit CLI profile/settings flags make automatic path resolution ambiguous — prompting you to pick an explicit source override file in the agent's detail modal.
 
-## Settings (Schema v5)
+## Catalog transforms & session defaults
+
+- **Automatic deduplication**: Claude Code deduplicates tier alias / env expansions against explicit `[1m]` picker models (preferring the `[1m]` entry while preserving `isDefault`). All `file-sync` sources also run through exact-ID deduplication and report `dedupedCount` in previews/syncs when duplicates are merged.
+- **Model ordering (`file-sync`)**: Choose `source`, `label-asc`, or `custom` (`modelOrder` with pin-to-top and move up/down controls). `discovery-refresh` providers keep Paseo's native discovery order without writing static `models`.
+- **Per-model default thinking effort**: Click any model's thinking chips in **Current catalog** to set `modelThinkingDefaults[modelId]`. Applied statically to `thinkingOptions[].isDefault` for `file-sync` providers, and dynamically at runtime (composer + `agent.create.before`) for `discovery-refresh` providers.
+- **Per-provider new-session default permission mode**: Choose `defaultModeId` per provider from Paseo's reported `modes` (or follow Paseo's built-in default). Pre-selected in new-session composers (`draft` / `new-workspace`) and injected by the `agent.create.before` hook when unspecified by the caller; explicit user/caller choices and internal sessions are never overridden.
+
+## Settings (Schema v6)
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -96,11 +103,16 @@ Every file-sync adapter fails closed when custom wrapper scripts, inline config 
 | `providers.<id>.sourcePath` | Automatic | Point a `file-sync` provider to a specific local file on the daemon host. |
 | `providers.<id>.refreshIntervalSec` | Follow global | Per-provider periodic refresh interval override (`0` or `60..86400`). |
 | `providers.<id>.watchPaths` | Automatic (default trigger files for `antigravity`, none otherwise) | Optional absolute or `~/` trigger file paths for `discovery-refresh`. |
+| `providers.<id>.modelSortMode` | `"source"` | Model list ordering for `file-sync`: `"source"`, `"label-asc"`, or `"custom"`. |
+| `providers.<id>.modelOrder` | Unset | Ordered model IDs for `modelSortMode: "custom"` (unlisted/new models append in source order). |
+| `providers.<id>.modelThinkingDefaults` | Unset | Map of `modelId -> thinkingOptionId` overriding per-model default thinking effort. |
+| `providers.<id>.defaultModeId` | Unset (follow Paseo default) | Default permission mode ID pre-selected for new sessions on this provider. |
 
-Settings v1, v2, v3, and v4 migrate losslessly to v5:
+Settings v1–v5 migrate losslessly to v6:
 - v1–v3 `autoSync` + `dryRun` and legacy top-level provider booleans migrate identically.
 - v4 providers with explicit `sourceFormat` or `sourcePath` preserve `strategy: "file-sync"`.
 - Unoverridden `antigravity` transitions cleanly to `discovery-refresh` and immediately detects any legacy static `models` override for one-click cleanup.
+- v5 settings migrate directly to v6 while normalizing optional `modelOrder` and `modelThinkingDefaults` entries.
 
 ### RPC & subscription contracts
 
@@ -125,16 +137,18 @@ Settings v1, v2, v3, and v4 migrate losslessly to v5:
 
 ```text
 GLOSSARY.md                 # Domain terminology
-docs/adr/                   # Architecture Decision Records (ADR-0001..0005)
-shared/                     # Schemas, snapshot normalization, overlay merge, settings v5, diagnostics, RPC contracts
+docs/adr/                   # Architecture Decision Records (ADR-0001..0006)
+shared/                     # Schemas, catalog transform pipeline, snapshot normalization, settings v6, diagnostics, RPC contracts
 server/
   sources/                  # Deep Source Registry + 7 SourceFormatAdapter modules
   coordinator.ts            # Deep Sync Coordinator (file-sync queue, isolated discovery-refresh queue, incremental watchers, live push)
+  session-defaults.ts       # agent.create.before hook for per-provider modeId and per-model thinkingOptionId defaults
   file-monitor.ts           # Parent-directory watcher and periodic consistency check
   connection.ts             # Verified local Paseo daemon connection
   diff.ts                   # Ordered model diff computation
   errors.ts                 # Secret-free ModelSyncError & structured diagnostic helpers
 client/
+  composer-defaults.tsx     # Headless composer item applying draft/new-workspace session defaults
   workspace-state.ts        # Pure in-process 4-group roster, confirmation, and validation projections
   catalog.ts                # Paseo config + snapshot catalog parsing (overlay deduplication)
   diagnostics.ts            # Bilingual structured diagnostic & format label rendering
@@ -142,16 +156,15 @@ client/
   use-model-sync.ts         # Thin React controller hook (subscription + RPC)
   settings.tsx              # Settings screen, static override banner & confirmation modal
   components/               # ProviderRoster, ProviderDetailModal, ModelList, UI primitives
-index.server.ts             # Thin Paseo server plugin entry
-index.client.tsx            # Paseo client plugin entry
+index.server.ts             # Thin Paseo server plugin entry (settings, coordinator, agent.create.before hook, RPCs)
+index.client.tsx            # Paseo client plugin entry (settings screen + headless composer defaults)
 ```
 
-## Development
+## Development & release
 
 ```sh
 npm install
-npm run typecheck
-npm test
+npm run release:check
 ```
 
 Load locally. Paseo plugins run as trusted, unsandboxed code:
@@ -161,3 +174,16 @@ paseo plugin install /abs/path/to/paseo-model-sync
 paseo plugin reload model-sync
 paseo plugin logs model-sync
 ```
+
+### Release workflow (single `main` + SemVer tag)
+
+1. Update the version consistently in `package.json`, `server/coordinator.ts` (`PLUGIN_VERSION`), and `package-lock.json` (`npm install --package-lock-only --ignore-scripts`).
+2. Run `npm run release:check` (typecheck, full test suite, lockfile/version alignment, `OVERVIEW.md` listing validation, and runtime boundary checks).
+3. Commit and push to `main`, then push an annotated tag:
+
+```sh
+git tag -a v0.6.0 -m "v0.6.0"
+git push origin main v0.6.0
+```
+
+Pushing a `v*.*.*` tag automatically runs CI checks and creates the GitHub Release via `.github/workflows/release.yml`. Then submit the update to [`getpaseo/plugins`](https://github.com/getpaseo/plugins/issues/new?template=submit-plugin.yml) referencing the tag (e.g. `v0.6.0`).
