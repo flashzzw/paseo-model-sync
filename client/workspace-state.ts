@@ -12,6 +12,7 @@ import {
   isProviderSyncEnabled,
   providerPreferences,
   type CatalogStrategy,
+  type ModelSortMode,
   type ModelSyncPreferences,
   type SourceFormatId,
   type SyncProvider,
@@ -33,6 +34,10 @@ export interface ProviderRowViewModel {
   readonly effectiveSourcePath?: string;
   readonly effectiveRefreshIntervalSec: number;
   readonly effectiveWatchPathsOverride?: readonly string[];
+  readonly effectiveModelSortMode: ModelSortMode;
+  readonly effectiveModelOrder?: readonly string[];
+  readonly effectiveModelThinkingDefaults?: Readonly<Record<string, string>>;
+  readonly effectiveDefaultModeId?: string;
   readonly effectiveStaticOverrideMasking: boolean;
   readonly group: RosterGroupKind;
   readonly needsAttention: boolean;
@@ -148,6 +153,10 @@ export function deriveWorkspaceRoster(
       : status.refreshIntervalSec ?? DEFAULT_REFRESH_INTERVAL_SEC;
 
     const effectiveWatchPathsOverride = pref?.watchPaths;
+    const effectiveModelSortMode: ModelSortMode = pref?.modelSortMode ?? "source";
+    const effectiveModelOrder = pref?.modelOrder;
+    const effectiveModelThinkingDefaults = pref?.modelThinkingDefaults;
+    const effectiveDefaultModeId = pref?.defaultModeId;
     const effectiveSyncable =
       effectiveStrategy === "file-sync" && (status.syncable || effectiveSourceFormat !== undefined);
     const effectiveRefreshable = effectiveStrategy === "discovery-refresh";
@@ -217,6 +226,10 @@ export function deriveWorkspaceRoster(
       effectiveSourcePath,
       effectiveRefreshIntervalSec: effectiveRefreshIntervalSecValue,
       effectiveWatchPathsOverride,
+      effectiveModelSortMode,
+      effectiveModelOrder,
+      effectiveModelThinkingDefaults,
+      effectiveDefaultModeId,
       effectiveStaticOverrideMasking,
       group,
       needsAttention,

@@ -900,4 +900,118 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
 
     await coordinator2.dispose();
   });
+
+  it("applies dedup, custom sort, and thinking defaults on file-sync and exposes provider modes in status()", async () => {
+    const dir = await makeTempDir();
+    const modelsFile = join(dir, "custom-models.json");
+    await writeFile(
+      modelsFile,
+      JSON.stringify({
+        models: [
+          {
+            id: "zeta",
+            label: "Zeta",
+            thinkingOptions: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High", isDefault: true },
+            ],
+          },
+          {
+            id: "alpha",
+            label: "Alpha",
+            thinkingOptions: [
+              { id: "medium", label: "Medium", isDefault: true },
+              { id: "max", label: "Max" },
+            ],
+          },
+          { id: "zeta", label: "Duplicate Zeta", isDefault: true },
+        ],
+      }),
+    );
+
+    const settings = new FakeSettingsStore({
+      autoSyncMode: "off",
+      providers: {
+        claude: {
+          enabled: true,
+          strategy: "file-sync",
+          sourceFormat: "paseo-models-json",
+          sourcePath: modelsFile,
+          modelSortMode: "custom",
+          modelOrder: ["alpha", "zeta"],
+          modelThinkingDefaults: { alpha: "max", zeta: "low" },
+          defaultModeId: "plan",
+        },
+      },
+    });
+    const paseo = new FakePaseo();
+    paseo.snapshotEntries.claude = {
+      provider: "claude",
+      modes: [
+        { id: "default", label: "Default" },
+        { id: "plan", label: "Plan", description: "Read-only plan mode" },
+      ],
+      defaultModeId: "default",
+      models: [],
+    };
+
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      home: () => dir,
+      platform: "linux",
+      env: {},
+    });
+    coordinator.start();
+    await flush(20);
+
+    const status = await coordinator.status(paseo.api);
+    const claudeStatus = status.providers.find((p) => p.provider === "claude");
+    expect(claudeStatus?.modes).toEqual([
+      { id: "default", label: "Default" },
+      { id: "plan", label: "Plan", description: "Read-only plan mode" },
+    ]);
+    expect(claudeStatus?.builtinDefaultModeId).toBe("default");
+
+    const preview = await coordinator.preview(paseo.api, { provider: "claude" });
+    const previewRes = preview.results[0];
+    expect(previewRes?.status).toBe("ok");
+    if (previewRes?.status === "ok") {
+      expect(previewRes.dedupedCount).toBe(1);
+      expect(previewRes.models.map((item) => item.model.id)).toEqual(["alpha", "zeta"]);
+      expect(previewRes.models[0]?.model.thinkingOptions).toEqual([
+        { id: "medium", label: "Medium" },
+        { id: "max", label: "Max", isDefault: true },
+      ]);
+      expect(previewRes.models[1]?.model.isDefault).toBe(true);
+      expect(previewRes.models[1]?.model.thinkingOptions).toEqual([
+        { id: "low", label: "Low", isDefault: true },
+        { id: "high", label: "High" },
+      ]);
+    }
+
+    const synced = await coordinator.sync(paseo.api, { provider: "claude" });
+    expect(synced.results[0]).toMatchObject({ status: "ok", written: true, dedupedCount: 1 });
+    const writtenModels = paseo.config.providers?.claude?.models as PaseoModel[] | undefined;
+    expect(writtenModels?.map((m) => m.id)).toEqual(["alpha", "zeta"]);
+
+    // Changing modelSortMode clears stale cached lastResults for claude.
+    settings.update({
+      autoSyncMode: "off",
+      providers: {
+        claude: {
+          enabled: true,
+          strategy: "file-sync",
+          sourceFormat: "paseo-models-json",
+          sourcePath: modelsFile,
+          modelSortMode: "label-asc",
+          defaultModeId: "plan",
+        },
+      },
+    });
+    expect((await coordinator.status(paseo.api)).lastResults?.claude).toBeUndefined();
+
+    await coordinator.dispose();
+  });
 });

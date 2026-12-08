@@ -34,6 +34,19 @@ export interface SnapshotModelLike {
   readonly thinkingOptions?: readonly SnapshotThinkingOptionLike[];
 }
 
+export const ProviderModeSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+});
+export type ProviderMode = z.output<typeof ProviderModeSchema>;
+
+export interface SnapshotModeLike {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+}
+
 export interface SnapshotEntryLike {
   readonly provider: string;
   readonly status?: string;
@@ -41,6 +54,8 @@ export interface SnapshotEntryLike {
   readonly fetchedAt?: string | null;
   readonly error?: string | null;
   readonly models?: readonly SnapshotModelLike[];
+  readonly modes?: readonly SnapshotModeLike[];
+  readonly defaultModeId?: string | null;
 }
 
 export interface ProviderSnapshotLike {
@@ -177,6 +192,27 @@ export function normalizeSnapshotModels(
       ...(raw.description !== undefined ? { description: raw.description } : {}),
       ...(raw.isDefault !== undefined ? { isDefault: raw.isDefault } : {}),
       ...(thinkingOptions ? { thinkingOptions } : {}),
+    });
+  }
+  return result;
+}
+
+export function normalizeSnapshotModes(
+  snapshot: ProviderSnapshotLike | undefined,
+  provider: string,
+): ProviderMode[] {
+  const entry = findSnapshotEntry(snapshot, provider);
+  if (!entry?.modes || entry.modes.length === 0) return [];
+
+  const seen = new Set<string>();
+  const result: ProviderMode[] = [];
+  for (const raw of entry.modes) {
+    if (!raw.id || !raw.label || seen.has(raw.id)) continue;
+    seen.add(raw.id);
+    result.push({
+      id: raw.id,
+      label: raw.label,
+      ...(raw.description !== undefined ? { description: raw.description } : {}),
     });
   }
   return result;

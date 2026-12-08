@@ -4,12 +4,16 @@ import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  applyThinkingDefaults,
+  sortCatalogModels,
+} from "../../shared/catalog-transform";
+import {
   hasPreviewChanges,
   type ModelDiffField,
   type PaseoModel,
   type PreviewModel,
 } from "../../shared/model";
-import type { CatalogStrategy } from "../../shared/settings";
+import type { AutoSyncMode, CatalogStrategy, ModelSortMode } from "../../shared/settings";
 import { filterModels, type ProviderCatalogState } from "../catalog";
 import { formatDiagnostic, type TranslateFn } from "../diagnostics";
 import {
@@ -20,6 +24,7 @@ import {
   type StatusTone,
 } from "../format";
 import { messages } from "../messages";
+import type { ProviderSourcePatch } from "../use-model-sync";
 import { filterDiffModels, type DiffFilterKind } from "../workspace-state";
 import {
   ActionButton,
@@ -86,15 +91,66 @@ function CopyIdButton({ modelId, theme }: { modelId: string; theme: PluginTheme 
   );
 }
 
+function IconActionButton({
+  icon,
+  label,
+  disabled,
+  onPress,
+  theme,
+}: {
+  icon: string;
+  label: string;
+  disabled?: boolean;
+  onPress: () => void;
+  theme: PluginTheme;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        padding: 5,
+        borderRadius: 6,
+        backgroundColor: pressed && !disabled ? theme.colors.surface2 : "transparent",
+        opacity: disabled ? 0.3 : pressed ? 0.8 : 1,
+      })}
+    >
+      <Icon name={icon} size={13} color={theme.colors.foregroundMuted} />
+    </Pressable>
+  );
+}
+
+export interface ModelRowReorderControls {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMoveTop: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+}
+
 export function ModelItemRow({
   model,
   change,
   fields,
+  thinkingEditable,
+  thinkingDisabled,
+  customThinkingEffort,
+  onSelectThinkingEffort,
+  onResetThinkingEffort,
+  reorderControls,
   theme,
 }: {
   model: PaseoModel;
   change?: PreviewModel["change"];
   fields?: readonly ModelDiffField[];
+  thinkingEditable?: boolean;
+  thinkingDisabled?: boolean;
+  customThinkingEffort?: string;
+  onSelectThinkingEffort?: (effortId: string) => void;
+  onResetThinkingEffort?: () => void;
+  reorderControls?: ModelRowReorderControls;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
@@ -102,6 +158,9 @@ export function ModelItemRow({
   const isDefault = model.isDefault === true;
   const changedFields = change === "changed" && fields ? fields : [];
   const thinkingOptions = model.thinkingOptions ?? [];
+  const hasCustomThinking =
+    Boolean(customThinkingEffort) &&
+    thinkingOptions.some((option) => option.id === customThinkingEffort);
 
   return (
     <View
@@ -182,32 +241,123 @@ export function ModelItemRow({
 
         {thinkingOptions.length > 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5, paddingTop: 2 }}>
-            {thinkingOptions.map((option) => (
-              <Badge
-                key={option.id}
-                label={
-                  option.isDefault
-                    ? `${option.label} · ${t("catalog.defaultThinkingBadge")}`
-                    : option.label
-                }
-                tone={option.isDefault ? "accent" : "muted"}
+            {thinkingOptions.map((option) => {
+              const isSelected = option.isDefault === true;
+              const chipLabel = isSelected
+                ? hasCustomThinking && customThinkingEffort === option.id
+                  ? `${option.label} · ${t("catalog.thinkingCustomBadge")}`
+                  : `${option.label} · ${t("catalog.defaultThinkingBadge")}`
+                : option.label;
+
+              if (thinkingEditable && onSelectThinkingEffort) {
+                return (
+                  <Pressable
+                    key={option.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: isSelected, disabled: thinkingDisabled }}
+                    accessibilityLabel={t("catalog.thinkingSelectA11y", {
+                      model: model.label,
+                      effort: option.label,
+                    })}
+                    disabled={thinkingDisabled}
+                    onPress={() => onSelectThinkingEffort(option.id)}
+                    style={({ pressed }) => ({
+                      paddingHorizontal: 7,
+                      paddingVertical: 2,
+                      borderRadius: 5,
+                      borderWidth: 1,
+                      borderColor: isSelected ? theme.colors.accent : theme.colors.border,
+                      backgroundColor: isSelected ? theme.colors.surface1 : theme.colors.surface2,
+                      opacity: thinkingDisabled ? 0.5 : pressed ? 0.72 : 1,
+                    })}
+                  >
+                    <Text
+                      style={{
+                        color: isSelected ? theme.colors.accent : theme.colors.foregroundMuted,
+                        fontSize: 11,
+                        fontWeight: isSelected ? "600" : "500",
+                        lineHeight: 15,
+                      }}
+                    >
+                      {chipLabel}
+                    </Text>
+                  </Pressable>
+                );
+              }
+
+              return (
+                <Badge
+                  key={option.id}
+                  label={chipLabel}
+                  tone={isSelected ? "accent" : "muted"}
+                  theme={theme}
+                />
+              );
+            })}
+            {thinkingEditable && hasCustomThinking && onResetThinkingEffort ? (
+              <IconActionButton
+                icon="rotate-ccw"
+                label={t("catalog.thinkingResetModel", { model: model.label })}
+                disabled={thinkingDisabled}
+                onPress={onResetThinkingEffort}
                 theme={theme}
               />
-            ))}
+            ) : null}
           </View>
         ) : null}
       </View>
 
-      <CopyIdButton modelId={model.id} theme={theme} />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+        {reorderControls ? (
+          <>
+            <IconActionButton
+              icon="chevrons-up"
+              label={t("catalog.sortMoveTop", { model: model.label })}
+              disabled={!reorderControls.canMoveUp}
+              onPress={reorderControls.onMoveTop}
+              theme={theme}
+            />
+            <IconActionButton
+              icon="arrow-up"
+              label={t("catalog.sortMoveUp", { model: model.label })}
+              disabled={!reorderControls.canMoveUp}
+              onPress={reorderControls.onMoveUp}
+              theme={theme}
+            />
+            <IconActionButton
+              icon="arrow-down"
+              label={t("catalog.sortMoveDown", { model: model.label })}
+              disabled={!reorderControls.canMoveDown}
+              onPress={reorderControls.onMoveDown}
+              theme={theme}
+            />
+          </>
+        ) : null}
+        <CopyIdButton modelId={model.id} theme={theme} />
+      </View>
     </View>
   );
 }
 
 function ModelListBox({
   models,
+  thinkingEditable,
+  thinkingDisabled,
+  modelThinkingDefaults,
+  onSelectThinkingEffort,
+  onResetThinkingEffort,
+  reorderEnabled,
+  onMoveModel,
   theme,
 }: {
   models: readonly PaseoModel[];
+  thinkingEditable?: boolean;
+  thinkingDisabled?: boolean;
+  modelThinkingDefaults?: Readonly<Record<string, string>>;
+  onSelectThinkingEffort?: (modelId: string, effortId: string) => void;
+  onResetThinkingEffort?: (modelId: string) => void;
+  reorderEnabled?: boolean;
+  onMoveModel?: (modelId: string, direction: "top" | "up" | "down") => void;
   theme: PluginTheme;
 }) {
   return (
@@ -223,7 +373,32 @@ function ModelListBox({
       {models.map((model, index) => (
         <Fragment key={`${model.id}-${index}`}>
           {index > 0 ? <View style={{ height: 1, backgroundColor: theme.colors.border }} /> : null}
-          <ModelItemRow model={model} theme={theme} />
+          <ModelItemRow
+            model={model}
+            thinkingEditable={thinkingEditable}
+            thinkingDisabled={thinkingDisabled}
+            customThinkingEffort={modelThinkingDefaults?.[model.id]}
+            onSelectThinkingEffort={
+              onSelectThinkingEffort
+                ? (effortId) => onSelectThinkingEffort(model.id, effortId)
+                : undefined
+            }
+            onResetThinkingEffort={
+              onResetThinkingEffort ? () => onResetThinkingEffort(model.id) : undefined
+            }
+            reorderControls={
+              reorderEnabled && onMoveModel
+                ? {
+                    canMoveUp: index > 0,
+                    canMoveDown: index < models.length - 1,
+                    onMoveTop: () => onMoveModel(model.id, "top"),
+                    onMoveUp: () => onMoveModel(model.id, "up"),
+                    onMoveDown: () => onMoveModel(model.id, "down"),
+                  }
+                : undefined
+            }
+            theme={theme}
+          />
         </Fragment>
       ))}
     </View>
@@ -270,46 +445,214 @@ function SegmentedPill({
   );
 }
 
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 export function CurrentCatalogView({
   catalog,
   strategy,
+  autoSyncMode,
+  disabledInPaseo,
+  modelSortMode,
+  modelOrder,
+  modelThinkingDefaults,
+  savingPreferences,
+  operationBusy,
+  syncPending,
   loading,
   error,
   locale,
   onRetry,
   canPreview,
+  canSync,
   previewPending,
   onPreview,
+  onSync,
   canRefresh,
   refreshPending,
   onRefresh,
+  onSavePreferences,
+  onSaveAndSync,
   theme,
 }: {
   catalog: ProviderCatalogState;
   strategy: CatalogStrategy;
+  autoSyncMode: AutoSyncMode;
+  disabledInPaseo: boolean;
+  modelSortMode: ModelSortMode;
+  modelOrder?: readonly string[];
+  modelThinkingDefaults?: Readonly<Record<string, string>>;
+  savingPreferences: boolean;
+  operationBusy: boolean;
+  syncPending: boolean;
   loading: boolean;
   error?: string;
   locale: string;
   onRetry: () => void;
   canPreview: boolean;
+  canSync: boolean;
   previewPending: boolean;
   onPreview: () => void;
+  onSync: () => void;
   canRefresh: boolean;
   refreshPending: boolean;
   onRefresh: () => void;
+  onSavePreferences: (patch: ProviderSourcePatch) => Promise<boolean>;
+  onSaveAndSync: (patch: ProviderSourcePatch) => Promise<boolean>;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
   const toast = useToast();
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "json">("list");
+  const [draftSortMode, setDraftSortMode] = useState<ModelSortMode>(modelSortMode);
+  const [draftOrder, setDraftOrder] = useState<string[]>(() => [...(modelOrder ?? [])]);
+  const [thinkingResetPendingSync, setThinkingResetPendingSync] = useState(false);
+
+  const savedOrderKey = (modelOrder ?? []).join("\u0000");
+  useEffect(() => {
+    setDraftSortMode(modelSortMode);
+    setDraftOrder([...(modelOrder ?? [])]);
+  }, [catalog.provider, modelSortMode, savedOrderKey]);
+
+  // Clear local reset-sync reminder when switching provider or once Paseo config updates.
+  useEffect(() => {
+    setThinkingResetPendingSync(false);
+  }, [catalog.provider, catalog.rawConfigJson]);
 
   const effectiveCount = catalog.effectiveModels.length;
-  const showSearch = viewMode === "list" && effectiveCount > SEARCH_THRESHOLD;
-  const filteredEffective = useMemo(
-    () => (showSearch ? filterModels(catalog.effectiveModels, search) : catalog.effectiveModels),
-    [catalog.effectiveModels, search, showSearch],
+  const canEditOrder = strategy === "file-sync" && !disabledInPaseo && effectiveCount > 1;
+  const canEditThinking = !disabledInPaseo && effectiveCount > 0;
+  const hasAnyThinkingOptions = useMemo(
+    () => catalog.effectiveModels.some((model) => (model.thinkingOptions?.length ?? 0) > 0),
+    [catalog.effectiveModels],
   );
+  const thinkingOverrideCount = useMemo(
+    () => Object.keys(modelThinkingDefaults ?? {}).length,
+    [modelThinkingDefaults],
+  );
+
+  // Preview custom/sorted ordering + thinking overrides live in the catalog list.
+  const displayedModels = useMemo(() => {
+    const ordered =
+      strategy === "file-sync"
+        ? sortCatalogModels(
+            catalog.effectiveModels,
+            draftSortMode,
+            draftSortMode === "custom" ? draftOrder : undefined,
+          )
+        : catalog.effectiveModels;
+    return applyThinkingDefaults(ordered, modelThinkingDefaults);
+  }, [catalog.effectiveModels, strategy, draftSortMode, draftOrder, modelThinkingDefaults]);
+
+  const showSearch = viewMode === "list" && effectiveCount > SEARCH_THRESHOLD;
+  const trimmedSearch = search.trim();
+  const hasActiveSearch = showSearch && trimmedSearch.length > 0;
+
+  useEffect(() => {
+    if (!showSearch && search !== "") {
+      setSearch("");
+    }
+  }, [showSearch, search]);
+
+  const filteredEffective = useMemo(
+    () => (showSearch ? filterModels(displayedModels, search) : displayedModels),
+    [displayedModels, search, showSearch],
+  );
+
+  const sortDirty =
+    strategy === "file-sync" &&
+    (draftSortMode !== modelSortMode ||
+      (draftSortMode === "custom" && !sameStringArray(draftOrder, modelOrder)));
+
+  const hasSavedSortOverride =
+    strategy === "file-sync" && (modelSortMode !== "source" || (modelOrder?.length ?? 0) > 0);
+
+  const hasUnsyncedThinkingOverrides = useMemo(() => {
+    if (strategy !== "file-sync" || !modelThinkingDefaults) return false;
+    for (const [modelId, effortId] of Object.entries(modelThinkingDefaults)) {
+      const model = catalog.effectiveModels.find((item) => item.id === modelId);
+      if (!model?.thinkingOptions?.length) continue;
+      const target = model.thinkingOptions.find((option) => option.id === effortId);
+      if (target && target.isDefault !== true) {
+        return true;
+      }
+    }
+    return false;
+  }, [strategy, modelThinkingDefaults, catalog.effectiveModels]);
+
+  function handleSelectSortMode(nextMode: ModelSortMode) {
+    setDraftSortMode(nextMode);
+    if (nextMode === "custom" && draftOrder.length === 0) {
+      setDraftOrder(displayedModels.map((model) => model.id));
+    }
+  }
+
+  function handleMoveModel(modelId: string, direction: "top" | "up" | "down") {
+    const baseIds = displayedModels.map((model) => model.id);
+    const index = baseIds.indexOf(modelId);
+    if (index < 0) return;
+    const next = [...baseIds];
+    if (direction === "top" && index > 0) {
+      next.splice(index, 1);
+      next.unshift(modelId);
+    } else if (direction === "up" && index > 0) {
+      const prev = next[index - 1]!;
+      next[index - 1] = modelId;
+      next[index] = prev;
+    } else if (direction === "down" && index < next.length - 1) {
+      const after = next[index + 1]!;
+      next[index + 1] = modelId;
+      next[index] = after;
+    } else {
+      return;
+    }
+    setDraftSortMode("custom");
+    setDraftOrder(next);
+  }
+
+  function buildOrderPatch(): ProviderSourcePatch {
+    if (draftSortMode === "custom") {
+      const orderToSave =
+        draftOrder.length > 0 ? draftOrder : displayedModels.map((model) => model.id);
+      return { modelSortMode: "custom", modelOrder: orderToSave };
+    }
+    return { modelSortMode: draftSortMode === "source" ? null : draftSortMode, modelOrder: null };
+  }
+
+  function handleSelectThinkingEffort(modelId: string, effortId: string) {
+    if (modelThinkingDefaults?.[modelId] === effortId) return;
+    const next: Record<string, string> = { ...(modelThinkingDefaults ?? {}), [modelId]: effortId };
+    void onSavePreferences({ modelThinkingDefaults: next });
+  }
+
+  function handleResetThinkingEffort(modelId: string) {
+    if (!modelThinkingDefaults || !(modelId in modelThinkingDefaults)) return;
+    const next = { ...modelThinkingDefaults };
+    delete next[modelId];
+    void onSavePreferences({
+      modelThinkingDefaults: Object.keys(next).length > 0 ? next : null,
+    }).then((saved) => {
+      if (saved && strategy === "file-sync") {
+        setThinkingResetPendingSync(true);
+      }
+    });
+  }
+
+  function handleResetAllThinking() {
+    void onSavePreferences({ modelThinkingDefaults: null }).then((saved) => {
+      if (saved && strategy === "file-sync") {
+        setThinkingResetPendingSync(true);
+      }
+    });
+  }
 
   function handleCopyJson() {
     void copyText(catalog.rawConfigJson)
@@ -533,6 +876,181 @@ export function CurrentCatalogView({
             />
           ) : null}
 
+          {canEditOrder ? (
+            <View
+              style={{
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: sortDirty ? theme.colors.accent : theme.colors.border,
+                backgroundColor: theme.colors.surface2,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                gap: 8,
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+                    {t("catalog.sortLabel")}
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      padding: 2,
+                      gap: 2,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: theme.colors.border,
+                      backgroundColor: theme.colors.surface0,
+                    }}
+                  >
+                    <SegmentedPill
+                      label={t("catalog.sortSource")}
+                      active={draftSortMode === "source"}
+                      onPress={() => handleSelectSortMode("source")}
+                      theme={theme}
+                    />
+                    <SegmentedPill
+                      label={t("catalog.sortLabelAsc")}
+                      active={draftSortMode === "label-asc"}
+                      onPress={() => handleSelectSortMode("label-asc")}
+                      theme={theme}
+                    />
+                    <SegmentedPill
+                      label={t("catalog.sortCustom")}
+                      active={draftSortMode === "custom"}
+                      onPress={() => handleSelectSortMode("custom")}
+                      theme={theme}
+                    />
+                  </View>
+                </View>
+
+                {hasSavedSortOverride && !sortDirty ? (
+                  <ActionButton
+                    icon="rotate-ccw"
+                    label={t("catalog.sortReset")}
+                    variant="ghost"
+                    compact
+                    disabled={savingPreferences}
+                    onPress={() => void onSavePreferences({ modelSortMode: null, modelOrder: null })}
+                    theme={theme}
+                  />
+                ) : null}
+              </View>
+
+              {draftSortMode === "custom" && hasActiveSearch ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+                  {t("catalog.sortClearSearchToReorder")}
+                </Text>
+              ) : null}
+
+              {sortDirty ? (
+                <View style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+                    {t("catalog.sortPendingHint")}
+                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    {canSync ? (
+                      <ActionButton
+                        icon="refresh-cw"
+                        label={syncPending ? t("overview.syncing") : t("catalog.sortSaveAndSync")}
+                        variant="primary"
+                        compact
+                        busy={savingPreferences || syncPending}
+                        disabled={savingPreferences || operationBusy || syncPending}
+                        onPress={() => void onSaveAndSync(buildOrderPatch())}
+                        theme={theme}
+                      />
+                    ) : null}
+                    <ActionButton
+                      icon="check"
+                      label={t("catalog.sortSave")}
+                      variant={canSync ? "secondary" : "primary"}
+                      compact
+                      busy={savingPreferences}
+                      disabled={savingPreferences || operationBusy}
+                      onPress={() => void onSavePreferences(buildOrderPatch())}
+                      theme={theme}
+                    />
+                    <ActionButton
+                      label={t("catalog.sortCancel")}
+                      variant="ghost"
+                      compact
+                      disabled={savingPreferences || operationBusy}
+                      onPress={() => {
+                        setDraftSortMode(modelSortMode);
+                        setDraftOrder([...(modelOrder ?? [])]);
+                      }}
+                      theme={theme}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          ) : strategy === "discovery-refresh" && effectiveCount > 0 ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+              {t("catalog.discoveryOrderNote")}
+            </Text>
+          ) : null}
+
+          {!disabledInPaseo && ((hasAnyThinkingOptions && canEditThinking) || thinkingOverrideCount > 0) ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              {hasAnyThinkingOptions && canEditThinking ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16, flex: 1 }}>
+                  {strategy === "file-sync"
+                    ? t("catalog.thinkingHintFileSync")
+                    : t("catalog.thinkingHintDiscovery")}
+                </Text>
+              ) : (
+                <View style={{ flex: 1 }} />
+              )}
+              {thinkingOverrideCount > 0 ? (
+                <ActionButton
+                  icon="rotate-ccw"
+                  label={t("catalog.thinkingResetAll")}
+                  variant="ghost"
+                  compact
+                  disabled={savingPreferences}
+                  onPress={handleResetAllThinking}
+                  theme={theme}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
+          {(hasUnsyncedThinkingOverrides || thinkingResetPendingSync) &&
+          autoSyncMode !== "apply" &&
+          canSync ? (
+            <Callout
+              tone="warning"
+              message={t("catalog.thinkingSyncPendingNotice")}
+              action={{
+                label: syncPending ? t("overview.syncing") : t("detail.sync"),
+                icon: "refresh-cw",
+                busy: syncPending,
+                disabled: savingPreferences || operationBusy || syncPending,
+                onPress: onSync,
+              }}
+              theme={theme}
+            />
+          ) : null}
+
           {showSearch ? (
             <SearchField
               value={search}
@@ -552,7 +1070,17 @@ export function CurrentCatalogView({
               theme={theme}
             />
           ) : filteredEffective.length > 0 ? (
-            <ModelListBox models={filteredEffective} theme={theme} />
+            <ModelListBox
+              models={filteredEffective}
+              thinkingEditable={canEditThinking}
+              thinkingDisabled={savingPreferences}
+              modelThinkingDefaults={modelThinkingDefaults}
+              onSelectThinkingEffort={handleSelectThinkingEffort}
+              onResetThinkingEffort={handleResetThinkingEffort}
+              reorderEnabled={canEditOrder && draftSortMode === "custom" && !hasActiveSearch}
+              onMoveModel={handleMoveModel}
+              theme={theme}
+            />
           ) : (
             <View
               style={{
@@ -798,6 +1326,13 @@ export function DiffResultView({
             <Callout key={notice} message={t(`results.changeNotices.${notice}`)} theme={theme} />
           ))}
         </View>
+      ) : null}
+
+      {"dedupedCount" in result && typeof result.dedupedCount === "number" && result.dedupedCount > 0 ? (
+        <Callout
+          message={t("results.dedupedNotice", { count: result.dedupedCount })}
+          theme={theme}
+        />
       ) : null}
 
       {totalModels === 0 ? (

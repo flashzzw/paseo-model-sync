@@ -1,7 +1,7 @@
 {
   "id": "model-sync",
   "name": "Model Sync",
-  "description": "Unified Paseo model catalog control plane: sync local agent configs (Claude Code, Codex, OpenCode, Pi, Oh My Pi, Paseo JSON) and refresh dynamic/ACP catalogs (Antigravity, Copilot, custom ACP) with live previews, optional schedules, and static override cleanup.",
+  "description": "Unified Paseo model catalog control plane: sync local agent configs with automatic deduplication, custom sorting, per-model default thinking effort, and per-provider new-session permission defaults, plus dynamic/ACP discovery refresh.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-overview.png",
@@ -10,7 +10,7 @@
   "translations": {
     "zh-CN": {
       "name": "模型同步",
-      "description": "Paseo 统一模型目录控制面：支持同步 Claude Code、Codex、OpenCode、Pi、Oh My Pi 与 Paseo JSON 等本地配置，并统一刷新 Antigravity、Copilot 与自定义 ACP 的动态发现目录，内置静态覆盖检测与一键清理。"
+      "description": "Paseo 统一模型目录控制面：支持同步多 Agent 本地配置并自动去重、自定义模型排序、按模型配置默认思考强度与按提供方配置新会话默认权限，同时支持动态发现刷新与静态覆盖清理。"
     }
   },
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],

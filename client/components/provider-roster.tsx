@@ -154,6 +154,17 @@ function RosterGroup({
                       !row.status.disabledInPaseo ? (
                         <Badge label={t("roster.needsSetupTag")} tone="warning" theme={theme} />
                       ) : null}
+                      {row.effectiveDefaultModeId && !row.status.disabledInPaseo ? (
+                        <Badge
+                          label={t("roster.customModeTag", {
+                            mode:
+                              row.status.modes?.find((m) => m.id === row.effectiveDefaultModeId)
+                                ?.label ?? row.effectiveDefaultModeId,
+                          })}
+                          tone="accent"
+                          theme={theme}
+                        />
+                      ) : null}
                     </View>
 
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>

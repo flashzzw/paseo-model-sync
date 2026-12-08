@@ -11,7 +11,7 @@ import {
   providerPreferences,
 } from "../shared/settings";
 
-describe("model-sync settings (v5)", () => {
+describe("model-sync settings (v6)", () => {
   it("defaults autoSyncMode to off, autoRefreshEnabled to false, and defaultRefreshIntervalSec to 300", () => {
     const values = modelSyncSettings.schema.parse({});
     expect(values).toEqual({
@@ -223,6 +223,100 @@ describe("model-sync settings (v5)", () => {
       providerPreferenceKey(refreshToggled, "antigravity", true, "discovery-refresh"),
     );
   });
+
+  it("validates and migrates v6 preferences (sorting, thinking defaults, defaultModeId) and isolates preference keys", () => {
+    const migrated = modelSyncSettings.schema.parse(
+      modelSyncSettings.migrate?.(
+        {
+          autoSyncMode: "apply",
+          autoRefreshEnabled: true,
+          defaultRefreshIntervalSec: 600,
+          providers: {
+            claude: {
+              enabled: true,
+              modelSortMode: "custom",
+              modelOrder: ["m2", "m1", "m2", "  "],
+              modelThinkingDefaults: { m1: "high", "": "low", m2: "  " },
+              defaultModeId: "plan",
+            },
+          },
+        },
+        5,
+      ),
+    );
+
+    expect(migrated.providers.claude).toEqual({
+      enabled: true,
+      modelSortMode: "custom",
+      modelOrder: ["m2", "m1"],
+      modelThinkingDefaults: { m1: "high" },
+      defaultModeId: "plan",
+    });
+
+    const withModeChanged = modelSyncSettings.schema.parse({
+      ...migrated,
+      providers: {
+        claude: { ...migrated.providers.claude, defaultModeId: "bypassPermissions" },
+      },
+    });
+    const withOrderChanged = modelSyncSettings.schema.parse({
+      ...migrated,
+      providers: {
+        claude: { ...migrated.providers.claude, modelOrder: ["m1", "m2"] },
+      },
+    });
+    const withThinkingChanged = modelSyncSettings.schema.parse({
+      ...migrated,
+      providers: {
+        claude: { ...migrated.providers.claude, modelThinkingDefaults: { m1: "max" } },
+      },
+    });
+
+    // defaultModeId never affects file-sync or discovery-refresh watcher keys.
+    expect(providerPreferenceKey(migrated, "claude", true, "file-sync")).toBe(
+      providerPreferenceKey(withModeChanged, "claude", true, "file-sync"),
+    );
+    expect(providerPreferenceKey(migrated, "claude", true, "discovery-refresh")).toBe(
+      providerPreferenceKey(withModeChanged, "claude", true, "discovery-refresh"),
+    );
+    // modelOrder and modelThinkingDefaults DO affect file-sync keys.
+    expect(providerPreferenceKey(migrated, "claude", true, "file-sync")).not.toBe(
+      providerPreferenceKey(withOrderChanged, "claude", true, "file-sync"),
+    );
+    expect(providerPreferenceKey(migrated, "claude", true, "file-sync")).not.toBe(
+      providerPreferenceKey(withThinkingChanged, "claude", true, "file-sync"),
+    );
+    // modelThinkingDefaults does NOT affect discovery-refresh keys (runtime only).
+    expect(providerPreferenceKey(migrated, "claude", true, "discovery-refresh")).toBe(
+      providerPreferenceKey(withThinkingChanged, "claude", true, "discovery-refresh"),
+    );
+  });
+
+  it("sanitizes blank defaultModeId and malformed modelOrder/modelThinkingDefaults during migration", () => {
+    const migrated = modelSyncSettings.schema.parse(
+      modelSyncSettings.migrate?.(
+        {
+          providers: {
+            claude: {
+              enabled: true,
+              defaultModeId: "   ",
+              modelOrder: "not-an-array",
+              modelThinkingDefaults: null,
+            },
+            codex: {
+              defaultModeId: "  plan  ",
+              modelOrder: [],
+              modelThinkingDefaults: ["not-a-record"],
+            },
+          },
+        },
+        5,
+      ),
+    );
+
+    expect(migrated.providers.claude).toEqual({ enabled: true });
+    expect(migrated.providers.codex).toEqual({ defaultModeId: "plan" });
+  });
 });
 
 describe("plugin version", () => {
@@ -231,6 +325,6 @@ describe("plugin version", () => {
       readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
     ) as { version: string };
     expect(PLUGIN_VERSION).toBe(pkg.version);
-    expect(PLUGIN_VERSION).toBe("0.5.0");
+    expect(PLUGIN_VERSION).toBe("0.6.0");
   });
 });

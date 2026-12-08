@@ -7,6 +7,9 @@ export type AutoSyncMode = (typeof AUTO_SYNC_MODES)[number];
 export const CATALOG_STRATEGIES = ["file-sync", "discovery-refresh", "inspect-only"] as const;
 export type CatalogStrategy = (typeof CATALOG_STRATEGIES)[number];
 
+export const MODEL_SORT_MODES = ["source", "custom", "label-asc"] as const;
+export type ModelSortMode = (typeof MODEL_SORT_MODES)[number];
+
 export const DEFAULT_REFRESH_INTERVAL_SEC = 300;
 export const MIN_REFRESH_INTERVAL_SEC = 60;
 export const MAX_REFRESH_INTERVAL_SEC = 86_400;
@@ -26,14 +29,19 @@ export const refreshIntervalSecSchema = z
   );
 
 const watchPathSchema = z.string().trim().min(1);
+const nonEmptyTrimmedStringSchema = z.string().trim().min(1);
 
 const providerPreferencesSchema = z.object({
   enabled: z.boolean().optional(),
   strategy: z.enum(CATALOG_STRATEGIES).optional(),
   sourceFormat: sourceFormatIdSchema.optional(),
-  sourcePath: z.string().trim().min(1).optional(),
+  sourcePath: nonEmptyTrimmedStringSchema.optional(),
   refreshIntervalSec: refreshIntervalSecSchema.optional(),
   watchPaths: z.array(watchPathSchema).optional(),
+  modelSortMode: z.enum(MODEL_SORT_MODES).optional(),
+  modelOrder: z.array(nonEmptyTrimmedStringSchema).optional(),
+  modelThinkingDefaults: z.record(nonEmptyTrimmedStringSchema, nonEmptyTrimmedStringSchema).optional(),
+  defaultModeId: nonEmptyTrimmedStringSchema.optional(),
 });
 export type ProviderPreferences = z.output<typeof providerPreferencesSchema>;
 
@@ -53,14 +61,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Migrates v1/v2/v3/v4 preferences into v5:
+ * Migrates v1/v2/v3/v4/v5 preferences into v6:
  * - Maps legacy `(autoSync, dryRun)` into `autoSyncMode` (`off` | `preview` | `apply`).
  * - Folds legacy top-level `claude`/`codex`/`antigravity` booleans into `providers.<id>.enabled`
  *   without overwriting an explicit per-provider value.
  * - Preserves explicit v4 `sourceFormat` / `sourcePath` overrides by setting `strategy: "file-sync"`
  *   so users with custom file-sync bindings keep working seamlessly, while unoverridden providers
- *   (including `antigravity` and ACP providers) inherit v5 automatic strategy resolution.
+ *   (including `antigravity` and ACP providers) inherit v5+ automatic strategy resolution.
  * - Initializes `autoRefreshEnabled: false` and `defaultRefreshIntervalSec: 300` when absent.
+ * - Deduplicates `modelOrder` and normalizes empty `modelThinkingDefaults` for v6 preferences.
  */
 export function migratePreferences(raw: unknown): ModelSyncPreferences {
   if (!isRecord(raw)) {
@@ -86,6 +95,52 @@ export function migratePreferences(raw: unknown): ModelSyncPreferences {
         (cloned.sourceFormat !== undefined || cloned.sourcePath !== undefined)
       ) {
         cloned.strategy = "file-sync";
+      }
+      if (cloned.modelOrder !== undefined) {
+        if (Array.isArray(cloned.modelOrder)) {
+          const seen = new Set<string>();
+          const unique: string[] = [];
+          for (const item of cloned.modelOrder) {
+            if (typeof item !== "string") continue;
+            const trimmed = item.trim();
+            if (!trimmed || seen.has(trimmed)) continue;
+            seen.add(trimmed);
+            unique.push(trimmed);
+          }
+          if (unique.length > 0) {
+            cloned.modelOrder = unique;
+          } else {
+            delete cloned.modelOrder;
+          }
+        } else {
+          delete cloned.modelOrder;
+        }
+      }
+      if (cloned.modelThinkingDefaults !== undefined) {
+        if (isRecord(cloned.modelThinkingDefaults)) {
+          const cleaned: Record<string, string> = {};
+          for (const [modelId, effort] of Object.entries(cloned.modelThinkingDefaults)) {
+            const k = modelId.trim();
+            const v = typeof effort === "string" ? effort.trim() : "";
+            if (k && v) cleaned[k] = v;
+          }
+          if (Object.keys(cleaned).length > 0) {
+            cloned.modelThinkingDefaults = cleaned;
+          } else {
+            delete cloned.modelThinkingDefaults;
+          }
+        } else {
+          delete cloned.modelThinkingDefaults;
+        }
+      }
+      if (cloned.defaultModeId !== undefined) {
+        const trimmedMode =
+          typeof cloned.defaultModeId === "string" ? cloned.defaultModeId.trim() : "";
+        if (trimmedMode) {
+          cloned.defaultModeId = trimmedMode;
+        } else {
+          delete cloned.defaultModeId;
+        }
       }
       nextProviders[id] = cloned;
     }
@@ -118,7 +173,7 @@ export function migratePreferences(raw: unknown): ModelSyncPreferences {
 export const modelSyncSettings = defineSettings({
   id: "preferences",
   scope: "host",
-  version: 5,
+  version: 6,
   schema: preferencesSchema,
   migrate: (values) => migratePreferences(values),
 });
@@ -149,9 +204,18 @@ export function effectiveRefreshIntervalSec(
   );
 }
 
+function stableRecordEntries(
+  record: Readonly<Record<string, string>> | undefined,
+): [string, string][] | null {
+  if (!record) return null;
+  const entries = Object.entries(record).sort(([a], [b]) => a.localeCompare(b));
+  return entries.length > 0 ? entries : null;
+}
+
 /**
  * Strategy-aware preference fingerprint: toggling `autoRefreshEnabled` never restarts `file-sync`
- * watchers, and toggling `autoSyncMode` never restarts `discovery-refresh` watchers or timers.
+ * watchers, toggling `autoSyncMode` never restarts `discovery-refresh` watchers or timers, and
+ * changing runtime-only session defaults (`defaultModeId`) never restarts any catalog watcher.
  */
 export function providerPreferenceKey(
   preferences: ModelSyncPreferences,
@@ -179,5 +243,8 @@ export function providerPreferenceKey(
     enabled,
     entry?.sourceFormat ?? null,
     entry?.sourcePath ?? null,
+    entry?.modelSortMode ?? "source",
+    entry?.modelOrder ?? null,
+    stableRecordEntries(entry?.modelThinkingDefaults),
   ]);
 }

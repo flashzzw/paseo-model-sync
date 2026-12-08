@@ -1,9 +1,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { extractTransformOptions, transformCatalogModels } from "../shared/catalog-transform";
 import { diag, type Diagnostic } from "../shared/diagnostics";
 import {
   findSnapshotEntry,
   normalizeSnapshotModels,
+  normalizeSnapshotModes,
   parsePaseoModelList,
   type PaseoModel,
   type ProviderSnapshotLike,
@@ -44,7 +46,7 @@ import {
 } from "./sources/registry";
 import type { LaunchEntry } from "./sources/types";
 
-export const PLUGIN_VERSION = "0.5.0";
+export const PLUGIN_VERSION = "0.6.0";
 
 const DEFAULT_DEBOUNCE_MS = 1000;
 const DEFAULT_STABILITY_CHECK_MS = 250;
@@ -357,7 +359,11 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
         before?.strategy !== after?.strategy ||
         before?.sourceFormat !== after?.sourceFormat ||
         before?.sourcePath !== after?.sourcePath ||
-        JSON.stringify(before?.watchPaths ?? null) !== JSON.stringify(after?.watchPaths ?? null)
+        JSON.stringify(before?.watchPaths ?? null) !== JSON.stringify(after?.watchPaths ?? null) ||
+        before?.modelSortMode !== after?.modelSortMode ||
+        JSON.stringify(before?.modelOrder ?? null) !== JSON.stringify(after?.modelOrder ?? null) ||
+        JSON.stringify(before?.modelThinkingDefaults ?? null) !==
+          JSON.stringify(after?.modelThinkingDefaults ?? null)
       ) {
         lastResults.delete(provider);
       }
@@ -507,6 +513,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
     config: DaemonConfigShape,
     bindings: ReadonlyMap<SyncProvider, ProviderBinding>,
     provider: SyncProvider,
+    preferences: ModelSyncPreferences | null,
     preRead?: ValidSource,
   ): Promise<PreparedProvider> {
     const binding = bindings.get(provider);
@@ -536,10 +543,13 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
         return { status: "error", provider, error: source.error };
       }
 
+      const pref = preferences ? providerPreferences(preferences, provider) : undefined;
+      const transformed = transformCatalogModels(source.models, extractTransformOptions(pref));
+
       fallback = diag("paseo_read_failed", { provider });
       const current = readConfiguredModels(config, provider, "models");
       const additional = readConfiguredModels(config, provider, "additionalModels") ?? [];
-      const diff = diffModels(current, source.models, additional);
+      const diff = diffModels(current, transformed.models, additional);
       return {
         status: "ok",
         models: diff.next,
@@ -552,6 +562,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
           counts: diff.counts,
           ...(diff.reordered ? { reordered: true } : {}),
           ...(additional.length > 0 ? { clearsAdditionalModels: true } : {}),
+          ...(transformed.dedupedCount > 0 ? { dedupedCount: transformed.dedupedCount } : {}),
         },
       };
     } catch (error) {
@@ -813,7 +824,11 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
       }
 
       const dryRun = preferences.autoSyncMode !== "apply";
-      if (!dryRun && source.models.length === 0) {
+      const transformed = transformCatalogModels(
+        source.models,
+        extractTransformOptions(providerPreferences(preferences, provider)),
+      );
+      if (!dryRun && transformed.models.length === 0) {
         setStatus(state, {
           phase: "paused",
           counts: undefined,
@@ -823,7 +838,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
         return;
       }
 
-      const fingerprint = JSON.stringify(source.models);
+      const fingerprint = JSON.stringify(transformed.models);
       if (fingerprint === state.fingerprint) {
         setStatus(state, { phase: dryRun ? "preview" : "synced", diagnostic: undefined });
         notifySubscribers();
@@ -850,7 +865,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
             reconcileWatchers(preferences, bindings);
             return { status: "skipped", provider, reason: diag("source_changed_cancelled") };
           }
-          const prepared = await prepareProvider(config, bindings, provider, source);
+          const prepared = await prepareProvider(config, bindings, provider, preferences, source);
           if (prepared.status !== "ok") return prepared;
           return applyPrepared(paseo, provider, prepared, dryRun, async () => {
             if (!(await currentStillValid())) return false;
@@ -1435,12 +1450,17 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
     const providers = await Promise.all([...bindings.values()].map(async (binding) => {
       const runtime = cloneRuntimeStatus(states.get(binding.status.provider)?.status ?? { phase: "idle", sources: [] });
       runtime.sources = await binding.paths();
-      const fetchedAt = findSnapshotEntry(liveSnapshot, binding.status.provider)?.fetchedAt;
+      const snapshotEntry = findSnapshotEntry(liveSnapshot, binding.status.provider);
+      const fetchedAt = snapshotEntry?.fetchedAt;
       if (fetchedAt) {
         runtime.paseoFetchedAt = fetchedAt;
       }
+      const modes = normalizeSnapshotModes(liveSnapshot, binding.status.provider);
+      const builtinDefaultModeId = snapshotEntry?.defaultModeId;
       return {
         ...binding.status,
+        ...(modes.length > 0 ? { modes } : {}),
+        ...(builtinDefaultModeId !== undefined ? { builtinDefaultModeId } : {}),
         runtime,
       };
     }));
@@ -1524,7 +1544,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
         reconcileWatchers(preferences, bindings, { notify: false });
         const results: PreviewProviderResult[] = [];
         for (const provider of targetFileSyncProviders(bindings, input.provider)) {
-          const prepared = await prepareProvider(config, bindings, provider);
+          const prepared = await prepareProvider(config, bindings, provider, preferences);
           const item: PreviewProviderResult = prepared.status === "ok" ? prepared.result : prepared;
           results.push(item);
           recordOutcome(provider, item, { kind: "preview", written: false });
@@ -1570,7 +1590,11 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
                 continue;
               }
               preRead = source;
-              fingerprint = JSON.stringify(source.models);
+              const transformed = transformCatalogModels(
+                source.models,
+                extractTransformOptions(providerPreferences(preferences, provider)),
+              );
+              fingerprint = JSON.stringify(transformed.models);
             } catch (error) {
               const errItem: SyncProviderResult = {
                 status: "error",
@@ -1583,7 +1607,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
             }
           }
 
-          const prepared = await prepareProvider(latestConfig, bindings, provider, preRead);
+          const prepared = await prepareProvider(latestConfig, bindings, provider, preferences, preRead);
           if (prepared.status !== "ok") {
             results.push(prepared);
             recordOutcome(provider, prepared, { kind: dryRun ? "preview" : "sync", written: false });

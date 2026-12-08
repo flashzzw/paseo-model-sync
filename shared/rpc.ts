@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription, type RpcOutput, type SubscriptionEvent } from "@getpaseo/plugin";
 import { z } from "zod";
 import { DiagnosticSchema } from "./diagnostics";
-import { DiffCountsSchema, PreviewModelSchema } from "./model";
+import { DiffCountsSchema, PreviewModelSchema, ProviderModeSchema } from "./model";
 import {
   AUTO_SYNC_MODES,
   CATALOG_STRATEGIES,
@@ -78,6 +78,8 @@ export const ProviderBindingStatusSchema = z.object({
   watchDiagnostic: DiagnosticSchema.optional(),
   defaultEnabled: z.boolean(),
   enabled: z.boolean(),
+  modes: z.array(ProviderModeSchema).optional(),
+  builtinDefaultModeId: z.string().nullable().optional(),
   runtime: RuntimeStatusSchema,
 });
 export type SyncProviderStatus = z.output<typeof ProviderBindingStatusSchema>;
@@ -91,6 +93,7 @@ export const PreviewOkSchema = z.object({
   counts: DiffCountsSchema,
   reordered: z.boolean().optional(),
   clearsAdditionalModels: z.boolean().optional(),
+  dedupedCount: z.number().int().nonnegative().optional(),
 });
 export type PreviewOkResult = z.output<typeof PreviewOkSchema>;
 

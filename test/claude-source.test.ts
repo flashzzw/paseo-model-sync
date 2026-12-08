@@ -326,6 +326,112 @@ describe("parseClaudeModels", () => {
       expect(JSON.stringify(diag)).not.toContain(token);
     }
   });
+
+  it("deduplicates explicit [1m] picker model against non-[1m] tier alias expansion, preferring [1m] and preserving isDefault", () => {
+    const models = parseClaudeModels({
+      model: "anyrouter/gemini-4-neon-cc-format",
+      env: {
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "anyrouter/gemini-4-neon-cc-format",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "anyrouter/claude-sonnet-4-6",
+      },
+      modelPicker: {
+        options: [
+          {
+            model: "anyrouter/gemini-4-neon-cc-format[1m]",
+            label: "Gemini 4 Neon 1M",
+            description: "Explicit 1M picker entry",
+          },
+          { model: "opus", label: "Opus" },
+          { model: "sonnet", label: "Sonnet" },
+        ],
+      },
+    });
+
+    expect(models.map((m) => m.id)).toEqual([
+      "anyrouter/gemini-4-neon-cc-format[1m]",
+      "sonnet",
+    ]);
+    expect(models[0]).toMatchObject({
+      id: "anyrouter/gemini-4-neon-cc-format[1m]",
+      label: "Gemini 4 Neon 1M",
+      isDefault: true,
+    });
+  });
+
+  it("prefers explicit [1m] entry even when tier alias appears earlier in modelPicker.options", () => {
+    const models = parseClaudeModels({
+      model: "opus",
+      env: {
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "anyrouter/gemini-4-neon-cc-format",
+      },
+      modelPicker: {
+        options: [
+          { model: "opus", label: "Opus" },
+          {
+            model: "anyrouter/gemini-4-neon-cc-format[1m]",
+            label: "Gemini 4 Neon 1M",
+          },
+        ],
+      },
+    });
+
+    expect(models).toEqual([
+      {
+        id: "anyrouter/gemini-4-neon-cc-format[1m]",
+        label: "Gemini 4 Neon 1M",
+        isDefault: true,
+      },
+    ]);
+  });
+
+  it("deduplicates tier alias when top-level default model itself carries [1m]", () => {
+    const models = parseClaudeModels({
+      model: "anyrouter/gemini-4-neon-cc-format[1m]",
+      env: {
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "anyrouter/gemini-4-neon-cc-format",
+      },
+      modelPicker: {
+        options: [{ model: "opus", label: "Opus" }],
+      },
+    });
+
+    expect(models).toEqual([
+      {
+        id: "anyrouter/gemini-4-neon-cc-format[1m]",
+        label: "anyrouter/gemini-4-neon-cc-format[1m]",
+        isDefault: true,
+      },
+    ]);
+  });
+
+  it("keeps a single isDefault when both explicit foo[1m] and foo exist and defaultModel is foo", () => {
+    const models = parseClaudeModels({
+      model: "foo",
+      modelPicker: {
+        options: [{ model: "foo[1m]" }, { model: "foo" }],
+      },
+    });
+
+    expect(models).toEqual([
+      { id: "foo[1m]", label: "foo[1m]" },
+      { id: "foo", label: "foo", isDefault: true },
+    ]);
+  });
+
+  it("preserves explicit non-tier foo in replaceBuiltInOptions when top-level default is foo[1m]", () => {
+    const models = parseClaudeModels({
+      model: "foo[1m]",
+      modelPicker: {
+        replaceBuiltInOptions: true,
+        options: [{ model: "foo", label: "Foo 200K" }],
+      },
+    });
+
+    expect(models).toEqual([
+      { id: "foo", label: "Foo 200K" },
+      { id: "foo[1m]", label: "foo[1m]", isDefault: true },
+    ]);
+  });
 });
 
 describe("readClaudeSettingsFile", () => {

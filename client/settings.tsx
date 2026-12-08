@@ -376,6 +376,7 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             row={openRow}
             formats={snapshot?.formats ?? []}
             platform={snapshot?.platform ?? "linux"}
+            autoSyncMode={autoSyncMode}
             defaultRefreshIntervalSec={defaultRefreshIntervalSec}
             activeTab={openRow ? ctrl.activeTabFor(openRow.provider) : "current"}
             catalogLoading={currentConfig.isPending}
@@ -400,6 +401,9 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             }}
             onSaveSource={(patch) =>
               openRow ? ctrl.saveProvider(openRow.provider, patch) : Promise.resolve(false)
+            }
+            onSaveAndSync={(patch) =>
+              openRow ? ctrl.saveProviderAndSync(openRow.provider, patch) : Promise.resolve(false)
             }
             onResetSource={() =>
               openRow ? ctrl.resetProviderToAuto(openRow.provider) : Promise.resolve(false)

@@ -644,4 +644,43 @@ describe("workspace-state pure projections (4 groups + dual strategy)", () => {
       shouldAutoExpandSourcePanel(providerStatus({ sourceOrigin: "default", syncable: true })),
     ).toBe(false);
   });
+
+  it("projects modelSortMode, modelOrder, modelThinkingDefaults, and defaultModeId onto ProviderRowViewModel", () => {
+    const snapshot: StatusSnapshot = {
+      version: "0.6.0",
+      platform: "linux",
+      autoSyncMode: "off",
+      autoRefreshEnabled: false,
+      defaultRefreshIntervalSec: 300,
+      catalogVersion: 0,
+      formats: [],
+      providers: [
+        providerStatus({
+          provider: "claude",
+          modes: [
+            { id: "default", label: "Default" },
+            { id: "plan", label: "Plan" },
+          ],
+          builtinDefaultModeId: "default",
+        }),
+      ],
+    };
+    const prefs = modelSyncSettings.schema.parse({
+      providers: {
+        claude: {
+          modelSortMode: "custom",
+          modelOrder: ["m2", "m1"],
+          modelThinkingDefaults: { m1: "high" },
+          defaultModeId: "plan",
+        },
+      },
+    });
+
+    const roster = deriveWorkspaceRoster(snapshot, prefs, {}, {});
+    const claude = roster.all[0]!;
+    expect(claude.effectiveModelSortMode).toBe("custom");
+    expect(claude.effectiveModelOrder).toEqual(["m2", "m1"]);
+    expect(claude.effectiveModelThinkingDefaults).toEqual({ m1: "high" });
+    expect(claude.effectiveDefaultModeId).toBe("plan");
+  });
 });

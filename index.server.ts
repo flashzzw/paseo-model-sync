@@ -10,15 +10,20 @@ import {
 import { modelSyncSettings } from "./shared/settings";
 import { withLocalPaseo } from "./server/connection";
 import { createSyncCoordinator, paseoHome } from "./server/coordinator";
+import { createSessionDefaultsHook } from "./server/session-defaults";
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(modelSyncSettings);
 
+  const readSettings = async () => {
+    const state = await settings.read();
+    return state.status === "ready"
+      ? ({ status: "ready", values: state.values } as const)
+      : ({ status: "error" } as const);
+  };
+
   const coordinator = createSyncCoordinator({
-    readSettings: async () => {
-      const state = await settings.read();
-      return state.status === "ready" ? { status: "ready", values: state.values } : { status: "error" };
-    },
+    readSettings,
     subscribeSettings: (listener) =>
       settings.subscribe((state) => {
         listener(state.status === "ready" ? { status: "ready", values: state.values } : { status: "error" });
@@ -27,6 +32,11 @@ export default function contribute(server: PluginServerContext) {
   });
 
   coordinator.start();
+
+  const removeSessionHook = server.addHook(
+    "agent.create.before",
+    createSessionDefaultsHook({ readSettings }),
+  );
 
   server.handle(statusRpc, (_input, { paseo }) => coordinator.status(paseo));
   server.handle(statusSubscription, (_input, { paseo, push, signal }) => {
@@ -37,5 +47,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(refreshRpc, (input, { paseo }) => coordinator.refresh(paseo, input));
   server.handle(clearOverrideRpc, (input, { paseo }) => coordinator.clearOverride(paseo, input));
 
-  return () => coordinator.dispose();
+  return async () => {
+    removeSessionHook();
+    await coordinator.dispose();
+  };
 }

@@ -23,6 +23,7 @@ import {
   providerPreferences,
   type AutoSyncMode,
   type CatalogStrategy,
+  type ModelSortMode,
   type ModelSyncPreferences,
   type ProviderPreferences,
   type SourceFormatId,
@@ -70,6 +71,14 @@ export interface ProviderSourcePatch {
   refreshIntervalSec?: number | null;
   /** Pass `null` to revert to default watchPaths; pass `[]` to disable trigger file watching. */
   watchPaths?: string[] | null;
+  /** Pass `null` to revert to `"source"` ordering. */
+  modelSortMode?: ModelSortMode | null;
+  /** Pass `null` or `[]` to clear custom ordering. */
+  modelOrder?: string[] | null;
+  /** Pass `null` or `{}` to clear all per-model thinking overrides. */
+  modelThinkingDefaults?: Record<string, string> | null;
+  /** Pass `null` to follow Paseo's built-in default mode. */
+  defaultModeId?: string | null;
 }
 
 const EMPTY_INPUT: Record<string, never> = {};
@@ -439,6 +448,57 @@ export function useModelSyncController(hostId: string) {
         nextProvider.watchPaths = [...patch.watchPaths];
       }
     }
+    if (patch.modelSortMode !== undefined) {
+      if (patch.modelSortMode === null || patch.modelSortMode === "source") {
+        delete nextProvider.modelSortMode;
+      } else {
+        nextProvider.modelSortMode = patch.modelSortMode;
+      }
+    }
+    if (patch.modelOrder !== undefined) {
+      if (patch.modelOrder === null) {
+        delete nextProvider.modelOrder;
+      } else {
+        const seen = new Set<string>();
+        const cleaned: string[] = [];
+        for (const item of patch.modelOrder) {
+          const trimmed = item.trim();
+          if (!trimmed || seen.has(trimmed)) continue;
+          seen.add(trimmed);
+          cleaned.push(trimmed);
+        }
+        if (cleaned.length > 0) {
+          nextProvider.modelOrder = cleaned;
+        } else {
+          delete nextProvider.modelOrder;
+        }
+      }
+    }
+    if (patch.modelThinkingDefaults !== undefined) {
+      if (patch.modelThinkingDefaults === null) {
+        delete nextProvider.modelThinkingDefaults;
+      } else {
+        const cleaned: Record<string, string> = {};
+        for (const [modelId, effort] of Object.entries(patch.modelThinkingDefaults)) {
+          const k = modelId.trim();
+          const v = effort.trim();
+          if (k && v) cleaned[k] = v;
+        }
+        if (Object.keys(cleaned).length > 0) {
+          nextProvider.modelThinkingDefaults = cleaned;
+        } else {
+          delete nextProvider.modelThinkingDefaults;
+        }
+      }
+    }
+    if (patch.defaultModeId !== undefined) {
+      const trimmed = patch.defaultModeId?.trim() ?? "";
+      if (trimmed) {
+        nextProvider.defaultModeId = trimmed;
+      } else {
+        delete nextProvider.defaultModeId;
+      }
+    }
 
     const nextProviders = { ...(settings.values.providers ?? {}) };
     if (
@@ -447,7 +507,11 @@ export function useModelSyncController(hostId: string) {
       nextProvider.sourceFormat === undefined &&
       nextProvider.sourcePath === undefined &&
       nextProvider.refreshIntervalSec === undefined &&
-      nextProvider.watchPaths === undefined
+      nextProvider.watchPaths === undefined &&
+      nextProvider.modelSortMode === undefined &&
+      nextProvider.modelOrder === undefined &&
+      nextProvider.modelThinkingDefaults === undefined &&
+      nextProvider.defaultModeId === undefined
     ) {
       delete nextProviders[provider];
     } else {
@@ -461,7 +525,10 @@ export function useModelSyncController(hostId: string) {
         patch.strategy !== undefined ||
         patch.sourceFormat !== undefined ||
         patch.sourcePath !== undefined ||
-        patch.watchPaths !== undefined)
+        patch.watchPaths !== undefined ||
+        patch.modelSortMode !== undefined ||
+        patch.modelOrder !== undefined ||
+        patch.modelThinkingDefaults !== undefined)
     ) {
       setResultsByProvider((prev) => {
         if (!prev[provider]) return prev;
@@ -471,6 +538,18 @@ export function useModelSyncController(hostId: string) {
       });
     }
     return saved;
+  }
+
+  async function saveProviderAndSync(provider: SyncProvider, patch: ProviderSourcePatch): Promise<boolean> {
+    const saved = await saveProvider(provider, patch);
+    if (!saved) return false;
+    const row = roster.all.find((item) => item.provider === provider);
+    if (row && row.effectiveStrategy === "file-sync" && row.effectiveEnabled && !row.status.disabledInPaseo) {
+      // Saving sort/thinking overrides invalidates any prior preview, so route through requestSync
+      // with ignoreStaleSaveError (since saveProvider just succeeded) to preserve confirmation safety.
+      requestSync(provider, { ignoreStaleSaveError: true, forceUnpreviewed: true });
+    }
+    return true;
   }
 
   async function resetProviderToAuto(provider: SyncProvider): Promise<boolean> {
@@ -527,8 +606,20 @@ export function useModelSyncController(hostId: string) {
     }
   }
 
-  function executeNow(kind: OperationRequest["kind"], provider?: SyncProvider) {
-    if (actionLock.current || operationBusy || settingsBusy || !values || Boolean(saveError)) return;
+  function executeNow(
+    kind: OperationRequest["kind"],
+    provider?: SyncProvider,
+    options?: { ignoreStaleSaveError?: boolean },
+  ) {
+    if (
+      actionLock.current ||
+      operationBusy ||
+      settingsBusy ||
+      !values ||
+      (!options?.ignoreStaleSaveError && Boolean(saveError))
+    ) {
+      return;
+    }
     if (provider) {
       const row = roster.all.find((item) => item.provider === provider);
       if (!row || !row.effectiveEnabled || row.status.disabledInPaseo) return;
@@ -549,11 +640,22 @@ export function useModelSyncController(hostId: string) {
     executeNow("preview", provider);
   }
 
-  function requestSync(provider?: SyncProvider, options?: { skipConfirm?: boolean }) {
+  function requestSync(
+    provider?: SyncProvider,
+    options?: {
+      skipConfirm?: boolean;
+      ignoreStaleSaveError?: boolean;
+      forceUnpreviewed?: boolean;
+    },
+  ) {
     const targets = provider ? [provider] : roster.activeFileSyncIds;
     if (targets.length === 0) return;
     if (!options?.skipConfirm) {
-      const evaluation = evaluateSyncConfirmation(targets, resultsByProvider);
+      const effectiveResults =
+        options?.forceUnpreviewed && provider
+          ? { ...resultsByProvider, [provider]: undefined }
+          : resultsByProvider;
+      const evaluation = evaluateSyncConfirmation(targets, effectiveResults);
       if (evaluation.required) {
         setPendingConfirmation({
           scope: provider ? "single" : "batch",
@@ -563,7 +665,7 @@ export function useModelSyncController(hostId: string) {
         return;
       }
     }
-    executeNow("sync", provider);
+    executeNow("sync", provider, { ignoreStaleSaveError: options?.ignoreStaleSaveError });
   }
 
   function requestRefresh(provider?: SyncProvider) {
@@ -676,6 +778,7 @@ export function useModelSyncController(hostId: string) {
     setAutoRefreshEnabled,
     setDefaultRefreshIntervalSec,
     saveProvider,
+    saveProviderAndSync,
     resetProviderToAuto,
     reloadSettings,
     resetSettings,

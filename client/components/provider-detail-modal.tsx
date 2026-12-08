@@ -11,7 +11,7 @@ import {
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { HostPlatform, SourceFormatDescriptor } from "../../shared/rpc";
-import type { CatalogStrategy, SourceFormatId } from "../../shared/settings";
+import type { AutoSyncMode, CatalogStrategy, SourceFormatId } from "../../shared/settings";
 import { formatDiagnostic, formatSourceFormatLabel, type TranslateFn } from "../diagnostics";
 import {
   describeProviderOutcome,
@@ -33,7 +33,20 @@ import { ActionButton, Badge, Callout, MONOSPACE_FONT, StatusDot } from "./ui";
 
 const AUTO_VALUE = "__auto__";
 const FOLLOW_GLOBAL_INTERVAL = "__global__";
+const FOLLOW_BUILTIN_MODE = "__builtin__";
 const REFRESH_INTERVAL_PRESETS = [0, 60, 300, 900, 1800, 3600] as const;
+
+function isElevatedModeId(modeId: string | undefined): boolean {
+  if (!modeId) return false;
+  const lower = modeId.toLowerCase();
+  return (
+    lower.includes("bypass") ||
+    lower.includes("full-access") ||
+    lower.includes("full_access") ||
+    lower.includes("yolo") ||
+    lower.includes("dangerously")
+  );
+}
 
 function SubTab({
   label,
@@ -566,6 +579,7 @@ export function ProviderDetailModal({
   row,
   formats,
   platform,
+  autoSyncMode,
   defaultRefreshIntervalSec,
   activeTab,
   catalogLoading,
@@ -585,6 +599,7 @@ export function ProviderDetailModal({
   onSelectTab,
   onToggleEnabled,
   onSaveSource,
+  onSaveAndSync,
   onResetSource,
   onPreview,
   onSync,
@@ -600,6 +615,7 @@ export function ProviderDetailModal({
   row: ProviderRowViewModel | undefined;
   formats: readonly SourceFormatDescriptor[];
   platform: HostPlatform;
+  autoSyncMode: AutoSyncMode;
   defaultRefreshIntervalSec: number;
   activeTab: InspectorTab;
   catalogLoading: boolean;
@@ -619,6 +635,7 @@ export function ProviderDetailModal({
   onSelectTab: (tab: InspectorTab) => void;
   onToggleEnabled: (enabled: boolean) => void;
   onSaveSource: (patch: ProviderSourcePatch) => Promise<boolean>;
+  onSaveAndSync: (patch: ProviderSourcePatch) => Promise<boolean>;
   onResetSource: () => Promise<boolean>;
   onPreview: () => void;
   onSync: (options?: { skipConfirm?: boolean }) => void;
@@ -697,6 +714,42 @@ export function ProviderDetailModal({
       : row?.operation && !describeProviderOutcome(row.operation).isPreview
         ? t("catalog.tabLastSync")
         : t("catalog.tabDiff");
+
+  const reportedModes = row?.status.modes ?? [];
+  const builtinModeId = row?.status.builtinDefaultModeId ?? undefined;
+  const builtinModeLabel =
+    builtinModeId
+      ? reportedModes.find((item) => item.id === builtinModeId)?.label ?? builtinModeId
+      : undefined;
+  const currentDefaultModeValue = row?.effectiveDefaultModeId ?? FOLLOW_BUILTIN_MODE;
+  const modeOptions = [
+    {
+      label: builtinModeLabel
+        ? t("detail.defaultModeFollowBuiltin", { mode: builtinModeLabel })
+        : t("detail.defaultModeFollowBuiltinGeneric"),
+      value: FOLLOW_BUILTIN_MODE,
+    },
+    ...reportedModes.map((mode) => ({
+      label: mode.label,
+      value: mode.id,
+    })),
+    ...(row?.effectiveDefaultModeId &&
+    !reportedModes.some((mode) => mode.id === row.effectiveDefaultModeId)
+      ? [
+          {
+            label: t("detail.defaultModeUnknownOption", { mode: row.effectiveDefaultModeId }),
+            value: row.effectiveDefaultModeId,
+          },
+        ]
+      : []),
+  ];
+  const selectedModeDescriptor = row?.effectiveDefaultModeId
+    ? reportedModes.find((mode) => mode.id === row.effectiveDefaultModeId)
+    : undefined;
+  const showDefaultModeSection =
+    Boolean(row) &&
+    !row!.status.disabledInPaseo &&
+    (reportedModes.length > 0 || Boolean(row!.effectiveDefaultModeId));
 
   return (
     <Modal
@@ -833,6 +886,36 @@ export function ProviderDetailModal({
               onResetSource={onResetSource}
               theme={theme}
             />
+
+            {showDefaultModeSection ? (
+              <View style={{ gap: 8 }}>
+                <SettingsCard>
+                  <SettingsSelect<string>
+                    label={t("detail.defaultModeLabel")}
+                    hint={
+                      selectedModeDescriptor?.description
+                        ? `${selectedModeDescriptor.description} · ${t("detail.defaultModeHint", { provider: providerName })}`
+                        : t("detail.defaultModeHint", { provider: providerName })
+                    }
+                    value={currentDefaultModeValue}
+                    options={modeOptions}
+                    disabled={settingsBusy || savingThisProvider}
+                    onValueChange={(next) =>
+                      void onSaveSource({
+                        defaultModeId: next === FOLLOW_BUILTIN_MODE ? null : next,
+                      })
+                    }
+                  />
+                </SettingsCard>
+                {isElevatedModeId(row.effectiveDefaultModeId) ? (
+                  <Callout
+                    tone="warning"
+                    message={t("detail.defaultModeElevatedWarning", { provider: providerName })}
+                    theme={theme}
+                  />
+                ) : null}
+              </View>
+            ) : null}
 
             {isInspectOnly && !row.status.disabledInPaseo ? (
               <Callout message={t("detail.inspectOnlyBanner")} theme={theme} />
@@ -1005,6 +1088,14 @@ export function ProviderDetailModal({
                 key={`current-${row.provider}`}
                 catalog={row.catalog}
                 strategy={row.effectiveStrategy}
+                autoSyncMode={autoSyncMode}
+                disabledInPaseo={row.status.disabledInPaseo}
+                modelSortMode={row.effectiveModelSortMode}
+                modelOrder={row.effectiveModelOrder}
+                modelThinkingDefaults={row.effectiveModelThinkingDefaults}
+                savingPreferences={savingThisProvider || settingsBusy}
+                operationBusy={operationBusy}
+                syncPending={syncPending}
                 loading={catalogLoading}
                 error={catalogError}
                 locale={locale}
@@ -1017,8 +1108,15 @@ export function ProviderDetailModal({
                   !settingsBusy &&
                   !row.status.disabledInPaseo
                 }
+                canSync={
+                  isFileSync &&
+                  row.status.syncable &&
+                  row.effectiveEnabled &&
+                  !row.status.disabledInPaseo
+                }
                 previewPending={previewPending}
                 onPreview={onPreview}
+                onSync={() => onSync()}
                 canRefresh={
                   isDiscovery &&
                   row.effectiveEnabled &&
@@ -1028,6 +1126,8 @@ export function ProviderDetailModal({
                 }
                 refreshPending={refreshPending}
                 onRefresh={onRefresh}
+                onSavePreferences={onSaveSource}
+                onSaveAndSync={onSaveAndSync}
                 theme={theme}
               />
             ) : (

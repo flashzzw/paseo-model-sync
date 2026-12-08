@@ -31,12 +31,21 @@ const MODEL_ENV_KEYS = [
 ] as const;
 
 const CLAUDE_TIERS = new Set(["opus", "sonnet", "haiku", "fable"]);
+const CONTEXT_WINDOW_1M_RE = /\[1m\]/gi;
+
+function stripClaudeContextSuffix(id: string): string {
+  return id.replace(CONTEXT_WINDOW_1M_RE, "");
+}
+
+function hasClaudeContextSuffix(id: string): boolean {
+  return /\[1m\]/i.test(id);
+}
 
 /** Claude Code applies matching entries in order, including unscoped global entries. */
 export function parseClaudeCapabilities(value: string | undefined, modelId: string): Map<string, boolean> {
   const capabilities = new Map<string, boolean>();
   if (value === undefined) return capabilities;
-  const id = modelId.replace(/\[1m\]/gi, "");
+  const id = stripClaudeContextSuffix(modelId);
   for (const entry of value.split(";")) {
     const equals = entry.indexOf("=");
     if (equals !== -1) {
@@ -92,38 +101,120 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
   const capabilities = typeof env?.CLAUDE_CODE_MODEL_CAPABILITIES === "string"
     ? env.CLAUDE_CODE_MODEL_CAPABILITIES
     : undefined;
-  const candidates = [...(modelPicker?.options ?? [])];
+  type CandidateEntry = {
+    model: string;
+    label?: string;
+    description?: string;
+    origin: "picker" | "default" | "env";
+  };
+
+  const candidates: CandidateEntry[] = (modelPicker?.options ?? []).map((option) => ({
+    ...option,
+    origin: "picker",
+  }));
   const tierModel = (id: string): string => {
     if (!CLAUDE_TIERS.has(id)) return id;
     const value = env?.[`ANTHROPIC_DEFAULT_${id.toUpperCase()}_MODEL`];
     return typeof value === "string" && value.trim() ? value.trim() : id;
   };
-  let defaultTier: (typeof candidates)[number] | undefined;
+
+  // Track explicit (non-tier) entries that carry `[1m]` so alias expansions of the same base
+  // model without `[1m]` deduplicate into the explicit `[1m]` entry regardless of order.
+  const explicit1mByBase = new Map<string, string>();
+  const registerExplicit1m = (rawId: string | undefined) => {
+    const trimmed = rawId?.trim();
+    if (!trimmed || CLAUDE_TIERS.has(trimmed) || !hasClaudeContextSuffix(trimmed)) return;
+    const base = stripClaudeContextSuffix(trimmed);
+    if (base && !explicit1mByBase.has(base)) {
+      explicit1mByBase.set(base, trimmed);
+    }
+  };
+  for (const candidate of candidates) {
+    registerExplicit1m(candidate.model);
+  }
+  registerExplicit1m(defaultModel);
+
+  let defaultTier: CandidateEntry | undefined;
+  let promotedDefaultId: string | undefined;
   if (replaceBuiltInOptions) {
     // Keep the explicit default ID and reuse the matching tier's picker metadata and position.
     if (defaultModel && !candidates.some((c) => c.model.trim() === defaultModel)) {
-      defaultTier = candidates.find((c) => tierModel(c.model.trim()) === defaultModel);
-      if (!defaultTier) candidates.push({ model: defaultModel });
+      const explicit1mMatch = !hasClaudeContextSuffix(defaultModel)
+        ? explicit1mByBase.get(defaultModel)
+        : undefined;
+      if (explicit1mMatch) {
+        promotedDefaultId = explicit1mMatch;
+      } else {
+        defaultTier =
+          candidates.find((c) => {
+            const selector = c.model.trim();
+            return CLAUDE_TIERS.has(selector) && tierModel(selector) === defaultModel;
+          }) ??
+          (hasClaudeContextSuffix(defaultModel)
+            ? candidates.find((c) => {
+                const selector = c.model.trim();
+                if (!CLAUDE_TIERS.has(selector)) return false;
+                const routedTier = tierModel(selector);
+                return (
+                  !hasClaudeContextSuffix(routedTier) &&
+                  routedTier === stripClaudeContextSuffix(defaultModel)
+                );
+              })
+            : undefined);
+        if (!defaultTier) candidates.push({ model: defaultModel, origin: "default" });
+      }
     }
   } else {
-    if (defaultModel) candidates.push({ model: defaultModel });
+    if (defaultModel) {
+      const hasExactCandidate = candidates.some((c) => c.model.trim() === defaultModel);
+      const explicit1mMatch =
+        !hasExactCandidate && !hasClaudeContextSuffix(defaultModel)
+          ? explicit1mByBase.get(defaultModel)
+          : undefined;
+      if (explicit1mMatch) {
+        promotedDefaultId = explicit1mMatch;
+      } else {
+        candidates.push({ model: defaultModel, origin: "default" });
+      }
+    }
     for (const key of MODEL_ENV_KEYS) {
       const value = env?.[key];
-      if (typeof value === "string") candidates.push({ model: value });
+      if (typeof value === "string") candidates.push({ model: value, origin: "env" });
     }
   }
 
   const seen = new Set<string>();
-  const models = new Map<string, PaseoModel>();
+  const models = new Map<string, { model: PaseoModel; has1mRoute: boolean }>();
   for (const candidate of candidates) {
     const selector = candidate.model.trim();
     if (selector === "" || seen.has(selector)) continue;
     seen.add(selector);
+    const isTier = CLAUDE_TIERS.has(selector);
     const id = defaultModel && candidate === defaultTier ? defaultModel : selector;
     const routed = tierModel(id);
-    const key = replaceBuiltInOptions ? routed : id;
-    const isDefault = id === defaultModel;
-    if (models.has(key) && !isDefault) continue;
+    const has1mRoute = hasClaudeContextSuffix(routed);
+    const preferred1m =
+      !has1mRoute && (isTier || candidate.origin === "env")
+        ? explicit1mByBase.get(routed)
+        : undefined;
+    const key = preferred1m ?? routed;
+    const isDefault = id === defaultModel || (promotedDefaultId !== undefined && id === promotedDefaultId);
+
+    const existing = models.get(key);
+    if (existing) {
+      if (existing.has1mRoute && !has1mRoute) {
+        if (isDefault && !existing.model.isDefault) {
+          models.set(key, {
+            model: { ...existing.model, isDefault: true },
+            has1mRoute: true,
+          });
+        }
+        continue;
+      }
+      if (!has1mRoute && !isDefault) continue;
+      if (existing.has1mRoute && has1mRoute && !isDefault) continue;
+    }
+
     const description = describeClaudeModel(id, routed, candidate.description);
     const fixedEffort = /:(low|medium|high|xhigh|max)$/.exec(routed);
     const capabilityId = fixedEffort ? routed.slice(0, fixedEffort.index) : routed;
@@ -131,16 +222,18 @@ export function parseClaudeModels(settings: unknown): PaseoModel[] {
       parseClaudeCapabilities(capabilities, capabilityId),
       fixedEffort?.[1] ?? effortLevel,
     );
-    // A later default takes the place of the first option for the same route.
-    models.set(key, {
+    const mergedDefault = isDefault || existing?.model.isDefault === true;
+    const nextModel: PaseoModel = {
       id,
       label: candidate.label?.trim() ? candidate.label : id,
       ...(description !== undefined ? { description } : {}),
-      ...(isDefault ? { isDefault: true } : {}),
+      ...(mergedDefault ? { isDefault: true } : {}),
       ...(thinkingOptions !== undefined ? { thinkingOptions } : {}),
-    });
+    };
+    // A later default or explicit [1m] variant takes the place of an earlier non-[1m] alias entry.
+    models.set(key, { model: nextModel, has1mRoute });
   }
-  return [...models.values()];
+  return [...models.values()].map((entry) => entry.model);
 }
 
 export async function readClaudeSettingsFile(path: string): Promise<ModelSourceResult> {
