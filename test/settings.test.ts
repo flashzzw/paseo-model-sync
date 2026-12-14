@@ -387,6 +387,6 @@ describe("plugin version", () => {
       readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
     ) as { version: string };
     expect(PLUGIN_VERSION).toBe(pkg.version);
-    expect(PLUGIN_VERSION).toBe("0.6.0");
+    expect(PLUGIN_VERSION).toBe("0.7.0");
   });
 });

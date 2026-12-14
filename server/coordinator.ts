@@ -48,7 +48,7 @@ import {
 } from "./sources/registry";
 import type { LaunchEntry } from "./sources/types";
 
-export const PLUGIN_VERSION = "0.6.0";
+export const PLUGIN_VERSION = "0.7.0";
 
 const DEFAULT_DEBOUNCE_MS = 1000;
 const DEFAULT_STABILITY_CHECK_MS = 250;

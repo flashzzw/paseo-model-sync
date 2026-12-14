@@ -1,8 +1,8 @@
 {
   "name": "paseo-model-sync",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
-  "description": "Paseo plugin: unified model catalog control plane with deduplication, custom sorting, per-model thinking effort defaults, per-provider session permission defaults, and dual-strategy sync/refresh.",
+  "description": "Paseo plugin: unified model catalog control plane with manual model editing/hiding, models.dev parameter lookup, deduplication, custom sorting, per-model thinking effort defaults, per-provider session permission defaults, and dual-strategy sync/refresh.",
   "license": "MIT",
   "type": "module",
   "keywords": [
