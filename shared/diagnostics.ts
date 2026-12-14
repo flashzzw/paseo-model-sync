@@ -47,6 +47,8 @@ export const DIAGNOSTIC_CODES = [
   "paseo_refresh_failed",
   "paseo_refresh_error",
   "clear_override_failed",
+  "models_dev_fetch_failed",
+  "models_dev_invalid_payload",
 ] as const;
 
 export type DiagnosticCode = (typeof DIAGNOSTIC_CODES)[number];

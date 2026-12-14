@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import {
   applyThinkingDefaults,
   sortCatalogModels,
+  type ManualCatalogDrift,
 } from "../../shared/catalog-transform";
 import {
   hasPreviewChanges,
@@ -13,7 +14,8 @@ import {
   type PaseoModel,
   type PreviewModel,
 } from "../../shared/model";
-import type { AutoSyncMode, CatalogStrategy, ModelSortMode } from "../../shared/settings";
+import type { ModelsDevSearchOutput } from "../../shared/rpc";
+import type { AutoSyncMode, CatalogStrategy, ModelSortMode, SyncProvider } from "../../shared/settings";
 import { filterModels, type ProviderCatalogState } from "../catalog";
 import { formatDiagnostic, type TranslateFn } from "../diagnostics";
 import {
@@ -26,6 +28,7 @@ import {
 import { messages } from "../messages";
 import type { ProviderSourcePatch } from "../use-model-sync";
 import { filterDiffModels, type DiffFilterKind } from "../workspace-state";
+import { ModelEditorPanel } from "./model-editor-panel";
 import {
   ActionButton,
   Badge,
@@ -134,6 +137,11 @@ export function ModelItemRow({
   model,
   change,
   fields,
+  isCustom,
+  editable,
+  editDisabled,
+  onEdit,
+  onDeleteOrHide,
   thinkingEditable,
   thinkingDisabled,
   customThinkingEffort,
@@ -145,6 +153,11 @@ export function ModelItemRow({
   model: PaseoModel;
   change?: PreviewModel["change"];
   fields?: readonly ModelDiffField[];
+  isCustom?: boolean;
+  editable?: boolean;
+  editDisabled?: boolean;
+  onEdit?: () => void;
+  onDeleteOrHide?: () => void;
   thinkingEditable?: boolean;
   thinkingDisabled?: boolean;
   customThinkingEffort?: string;
@@ -186,6 +199,7 @@ export function ModelItemRow({
             {model.label}
           </Text>
           {isDefault ? <Badge label={t("catalog.defaultBadge")} tone="accent" theme={theme} /> : null}
+          {isCustom ? <Badge label={t("catalog.customModelBadge")} tone="accent" theme={theme} /> : null}
           {change && change !== "unchanged" ? (
             <Badge
               label={t(`diff.${change}`)}
@@ -333,6 +347,28 @@ export function ModelItemRow({
             />
           </>
         ) : null}
+        {editable && !isRemoved && onEdit ? (
+          <IconActionButton
+            icon="pencil"
+            label={t("catalog.editModelA11y", { model: model.label })}
+            disabled={editDisabled}
+            onPress={onEdit}
+            theme={theme}
+          />
+        ) : null}
+        {editable && !isRemoved && onDeleteOrHide ? (
+          <IconActionButton
+            icon={isCustom ? "trash-2" : "eye-off"}
+            label={
+              isCustom
+                ? t("catalog.deleteCustomModelA11y", { model: model.label })
+                : t("catalog.hideModelA11y", { model: model.label })
+            }
+            disabled={editDisabled}
+            onPress={onDeleteOrHide}
+            theme={theme}
+          />
+        ) : null}
         <CopyIdButton modelId={model.id} theme={theme} />
       </View>
     </View>
@@ -341,6 +377,11 @@ export function ModelItemRow({
 
 function ModelListBox({
   models,
+  customModelIds,
+  editable,
+  editDisabled,
+  onEditModel,
+  onDeleteOrHideModel,
   thinkingEditable,
   thinkingDisabled,
   modelThinkingDefaults,
@@ -351,6 +392,11 @@ function ModelListBox({
   theme,
 }: {
   models: readonly PaseoModel[];
+  customModelIds?: ReadonlySet<string>;
+  editable?: boolean;
+  editDisabled?: boolean;
+  onEditModel?: (model: PaseoModel) => void;
+  onDeleteOrHideModel?: (model: PaseoModel) => void;
   thinkingEditable?: boolean;
   thinkingDisabled?: boolean;
   modelThinkingDefaults?: Readonly<Record<string, string>>;
@@ -375,6 +421,11 @@ function ModelListBox({
           {index > 0 ? <View style={{ height: 1, backgroundColor: theme.colors.border }} /> : null}
           <ModelItemRow
             model={model}
+            isCustom={customModelIds?.has(model.id)}
+            editable={editable}
+            editDisabled={editDisabled}
+            onEdit={onEditModel ? () => onEditModel(model) : undefined}
+            onDeleteOrHide={onDeleteOrHideModel ? () => onDeleteOrHideModel(model) : undefined}
             thinkingEditable={thinkingEditable}
             thinkingDisabled={thinkingDisabled}
             customThinkingEffort={modelThinkingDefaults?.[model.id]}
@@ -457,12 +508,17 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[] 
 
 export function CurrentCatalogView({
   catalog,
+  baseProvider,
   strategy,
   autoSyncMode,
   disabledInPaseo,
   modelSortMode,
   modelOrder,
   modelThinkingDefaults,
+  customModels,
+  excludedModels,
+  manualCatalogDrift,
+  applyingManualEdits,
   savingPreferences,
   operationBusy,
   syncPending,
@@ -480,15 +536,26 @@ export function CurrentCatalogView({
   onRefresh,
   onSavePreferences,
   onSaveAndSync,
+  onSaveCustomModel,
+  onDeleteOrHideModel,
+  onRestoreHiddenModel,
+  onRestoreAllHiddenModels,
+  onReapplyManualEdits,
+  onSearchModelsDev,
   theme,
 }: {
   catalog: ProviderCatalogState;
+  baseProvider?: SyncProvider;
   strategy: CatalogStrategy;
   autoSyncMode: AutoSyncMode;
   disabledInPaseo: boolean;
   modelSortMode: ModelSortMode;
   modelOrder?: readonly string[];
   modelThinkingDefaults?: Readonly<Record<string, string>>;
+  customModels: readonly PaseoModel[];
+  excludedModels: readonly PaseoModel[];
+  manualCatalogDrift: ManualCatalogDrift;
+  applyingManualEdits: boolean;
   savingPreferences: boolean;
   operationBusy: boolean;
   syncPending: boolean;
@@ -506,6 +573,17 @@ export function CurrentCatalogView({
   onRefresh: () => void;
   onSavePreferences: (patch: ProviderSourcePatch) => Promise<boolean>;
   onSaveAndSync: (patch: ProviderSourcePatch) => Promise<boolean>;
+  onSaveCustomModel: (model: PaseoModel, originalId?: string) => Promise<boolean>;
+  onDeleteOrHideModel: (model: PaseoModel) => Promise<boolean>;
+  onRestoreHiddenModel: (model: PaseoModel) => Promise<boolean>;
+  onRestoreAllHiddenModels: () => Promise<boolean>;
+  onReapplyManualEdits: () => Promise<boolean>;
+  onSearchModelsDev: (input: {
+    query?: string;
+    provider?: string;
+    limit?: number;
+    forceRefresh?: boolean;
+  }) => Promise<ModelsDevSearchOutput>;
   theme: PluginTheme;
 }) {
   const { t } = useTranslation(messages);
@@ -515,6 +593,9 @@ export function CurrentCatalogView({
   const [draftSortMode, setDraftSortMode] = useState<ModelSortMode>(modelSortMode);
   const [draftOrder, setDraftOrder] = useState<string[]>(() => [...(modelOrder ?? [])]);
   const [thinkingResetPendingSync, setThinkingResetPendingSync] = useState(false);
+  const [editorState, setEditorState] = useState<
+    { mode: "add" } | { mode: "edit"; model: PaseoModel } | null
+  >(null);
 
   const savedOrderKey = (modelOrder ?? []).join("\u0000");
   useEffect(() => {
@@ -522,12 +603,26 @@ export function CurrentCatalogView({
     setDraftOrder([...(modelOrder ?? [])]);
   }, [catalog.provider, modelSortMode, savedOrderKey]);
 
+  useEffect(() => {
+    setEditorState(null);
+  }, [catalog.provider]);
+
   // Clear local reset-sync reminder when switching provider or once Paseo config updates.
   useEffect(() => {
     setThinkingResetPendingSync(false);
   }, [catalog.provider, catalog.rawConfigJson]);
 
   const effectiveCount = catalog.effectiveModels.length;
+  const canEditModels = !disabledInPaseo;
+  const manualEditBusy = savingPreferences || operationBusy || applyingManualEdits;
+  const customModelIds = useMemo(
+    () => new Set(customModels.map((item) => item.id)),
+    [customModels],
+  );
+  const existingModelIds = useMemo(
+    () => catalog.effectiveModels.map((item) => item.id),
+    [catalog.effectiveModels],
+  );
   const canEditOrder = strategy === "file-sync" && !disabledInPaseo && effectiveCount > 1;
   const canEditThinking = !disabledInPaseo && effectiveCount > 0;
   const hasAnyThinkingOptions = useMemo(
@@ -725,7 +820,32 @@ export function CurrentCatalogView({
             disabled: previewPending,
             onPress: onPreview,
           }
-        : undefined;
+        : canEditModels
+          ? {
+              label: t("catalog.addModel"),
+              icon: "plus" as const,
+              disabled: manualEditBusy,
+              onPress: () => setEditorState({ mode: "add" }),
+            }
+          : undefined;
+
+  if (editorState) {
+    return (
+      <ModelEditorPanel
+        provider={catalog.provider}
+        baseProvider={baseProvider}
+        strategy={strategy}
+        initialModel={editorState.mode === "edit" ? editorState.model : undefined}
+        existingModelIds={existingModelIds}
+        locale={locale}
+        busy={manualEditBusy}
+        onSearchModelsDev={onSearchModelsDev}
+        onSave={onSaveCustomModel}
+        onCancel={() => setEditorState(null)}
+        theme={theme}
+      />
+    );
+  }
 
   return (
     <View style={{ gap: 10 }}>
@@ -760,31 +880,66 @@ export function CurrentCatalogView({
           ) : null}
         </View>
 
-        <View
-          style={{
-            flexDirection: "row",
-            padding: 2,
-            gap: 2,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.surface2,
-          }}
-        >
-          <SegmentedPill
-            label={t("catalog.viewList")}
-            active={viewMode === "list"}
-            onPress={() => setViewMode("list")}
-            theme={theme}
-          />
-          <SegmentedPill
-            label={t("catalog.viewJson")}
-            active={viewMode === "json"}
-            onPress={() => setViewMode("json")}
-            theme={theme}
-          />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          {canEditModels ? (
+            <ActionButton
+              icon="plus"
+              label={t("catalog.addModel")}
+              variant="secondary"
+              compact
+              disabled={manualEditBusy}
+              onPress={() => setEditorState({ mode: "add" })}
+              theme={theme}
+            />
+          ) : null}
+          <View
+            style={{
+              flexDirection: "row",
+              padding: 2,
+              gap: 2,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface2,
+            }}
+          >
+            <SegmentedPill
+              label={t("catalog.viewList")}
+              active={viewMode === "list"}
+              onPress={() => setViewMode("list")}
+              theme={theme}
+            />
+            <SegmentedPill
+              label={t("catalog.viewJson")}
+              active={viewMode === "json"}
+              onPress={() => setViewMode("json")}
+              theme={theme}
+            />
+          </View>
         </View>
       </View>
+
+      {canEditModels && manualCatalogDrift.hasDrift ? (
+        <Callout
+          tone="warning"
+          title={t("catalog.manualDriftTitle")}
+          message={t("catalog.manualDriftMessage", {
+            missing: manualCatalogDrift.missingCustomIds.length,
+            outdated: manualCatalogDrift.outdatedCustomIds.length,
+            excluded: manualCatalogDrift.presentExcludedIds.length,
+          })}
+          action={{
+            label: applyingManualEdits
+              ? t("catalog.reapplyingManualEdits")
+              : t("catalog.reapplyManualEdits"),
+            icon: "refresh-cw",
+            busy: applyingManualEdits,
+            disabled: manualEditBusy,
+            onPress: () => void onReapplyManualEdits(),
+          }}
+          theme={theme}
+        />
+      ) : null}
 
       {catalog.configured.state === "invalid" ? (
         <Callout
@@ -1072,6 +1227,11 @@ export function CurrentCatalogView({
           ) : filteredEffective.length > 0 ? (
             <ModelListBox
               models={filteredEffective}
+              customModelIds={customModelIds}
+              editable={canEditModels}
+              editDisabled={manualEditBusy}
+              onEditModel={(model) => setEditorState({ mode: "edit", model })}
+              onDeleteOrHideModel={(model) => void onDeleteOrHideModel(model)}
               thinkingEditable={canEditThinking}
               thinkingDisabled={savingPreferences}
               modelThinkingDefaults={modelThinkingDefaults}
@@ -1098,6 +1258,109 @@ export function CurrentCatalogView({
               </Text>
             </View>
           )}
+
+          {excludedModels.length > 0 ? (
+            <View
+              style={{
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface2,
+                padding: 10,
+                gap: 8,
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Icon name="eye-off" size={13} color={theme.colors.foregroundMuted} />
+                  <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+                    {t("catalog.hiddenModelsTitle", { count: excludedModels.length })}
+                  </Text>
+                </View>
+                {canEditModels ? (
+                  <ActionButton
+                    icon="rotate-ccw"
+                    label={t("catalog.restoreAllHidden")}
+                    variant="ghost"
+                    compact
+                    disabled={manualEditBusy}
+                    onPress={() => void onRestoreAllHiddenModels()}
+                    theme={theme}
+                  />
+                ) : null}
+              </View>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 16 }}>
+                {t("catalog.hiddenModelsHint")}
+              </Text>
+              <View
+                style={{
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface0,
+                  paddingHorizontal: 10,
+                }}
+              >
+                {excludedModels.map((hidden, idx) => (
+                  <Fragment key={hidden.id}>
+                    {idx > 0 ? <View style={{ height: 1, backgroundColor: theme.colors.border }} /> : null}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        paddingVertical: 8,
+                      }}
+                    >
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text
+                          style={{
+                            color: theme.colors.foregroundMuted,
+                            fontSize: 13,
+                            fontWeight: "500",
+                            textDecorationLine: "line-through",
+                          }}
+                        >
+                          {hidden.label}
+                        </Text>
+                        {hidden.id !== hidden.label ? (
+                          <Text
+                            style={{
+                              color: theme.colors.foregroundMuted,
+                              fontSize: 11,
+                              ...(MONOSPACE_FONT ? { fontFamily: MONOSPACE_FONT } : {}),
+                            }}
+                          >
+                            {hidden.id}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {canEditModels ? (
+                        <ActionButton
+                          icon="rotate-ccw"
+                          label={t("catalog.restoreModel")}
+                          variant="secondary"
+                          compact
+                          disabled={manualEditBusy}
+                          onPress={() => void onRestoreHiddenModel(hidden)}
+                          theme={theme}
+                        />
+                      ) : null}
+                    </View>
+                  </Fragment>
+                ))}
+              </View>
+            </View>
+          ) : null}
         </>
       )}
     </View>

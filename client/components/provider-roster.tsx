@@ -165,6 +165,31 @@ function RosterGroup({
                           theme={theme}
                         />
                       ) : null}
+                      {row.effectiveCustomModels.length > 0 && !row.status.disabledInPaseo ? (
+                        <Badge
+                          label={t("roster.customModelsTag", {
+                            count: row.effectiveCustomModels.length,
+                          })}
+                          tone="accent"
+                          theme={theme}
+                        />
+                      ) : null}
+                      {row.effectiveExcludedModels.length > 0 && !row.status.disabledInPaseo ? (
+                        <Badge
+                          label={t("roster.hiddenModelsTag", {
+                            count: row.effectiveExcludedModels.length,
+                          })}
+                          tone="muted"
+                          theme={theme}
+                        />
+                      ) : null}
+                      {row.manualCatalogDrift.hasDrift && !row.status.disabledInPaseo ? (
+                        <Badge
+                          label={t("roster.manualDriftTag")}
+                          tone="warning"
+                          theme={theme}
+                        />
+                      ) : null}
                     </View>
 
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>

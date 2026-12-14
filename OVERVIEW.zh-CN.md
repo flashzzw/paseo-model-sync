@@ -11,6 +11,12 @@ Model Sync 是 Paseo daemon 上所有编程 Agent 的统一模型目录控制面
 - **仅查看目录（`inspect-only`）** — 纯只读模式，不启动后台监听，也不写入配置。
 - **静态覆盖冲突检测与一键清除** — 当处于 `discovery-refresh` 模式的 Agent 在 Paseo 配置中残留非空静态 `models` 导致遮蔽动态发现时，插件会自动发出告警、暂停该 Agent 的后台刷新，并在二次确认后提供一键 **清除静态覆盖并立即刷新**（仅写入 `models: []` 与 `additionalModels: []`）。
 
+## 目录定制、手动增删与 `models.dev` 查询
+
+- **手动增删与隐藏模型**：支持对任意未停用的 Paseo Agent（含无本地源文件的 `codex-direct`、动态发现或仅查看 Agent）手动添加/编辑自定义模型（`customModels`），以及删除自定义模型或隐藏已有上游模型（`excludedModels`，后续同步不会回弹，可随时一键恢复）。若外部插件刷新覆盖了 Paseo 目录，插件会自动检测偏差并提供一键 **重新应用规则**。
+- **`models.dev` 参数自动填充**：由 daemon 宿主机按需拉取并本地缓存 `https://models.dev/api.json`（支持 ETag / 304 与离线缓存兜底），在客户端提供实时搜索与提供方筛选，选中模型后自动填充模型 ID、显示名称、描述及推理思考强度选项（如 `low` / `medium` / `high` / `xhigh` / `max`），同时支持完全离线手动填写；仅写入 Paseo 的 `providers.<id>.models`，绝不修改本机 CLI 配置或 `command` / `env`。
+- **自动去重、排序与新会话默认设置**：支持源目录自动去重（含 Claude `[1m]` 显式项优先）、`file-sync` 模型排序（源顺序 / 名称 A–Z / 自定义）、单模型默认思考强度与单 Agent 新会话默认权限模式。
+
 ## 后台自动化
 
 - **本地文件自动同步**（`autoSyncMode`）：支持 **关闭**、**仅自动预览**（监听文件变化并缓存差异，不写入）与 **自动写入**（仅自动写入非空差异，遇空源自动暂停保护目录），独立于手动预览/同步。
@@ -18,7 +24,7 @@ Model Sync 是 Paseo daemon 上所有编程 Agent 的统一模型目录控制面
 
 ## 设置迁移
 
-设置 schema v5 新增 `autoRefreshEnabled`、`defaultRefreshIntervalSec` 以及各 Agent 的 `strategy`、`refreshIntervalSec`、`watchPaths`。已保存的 v1–v4 设置会自动无损迁移：显式配置过 `sourceFormat` 或 `sourcePath` 的 Agent 保留在 `file-sync`，未覆盖的 `antigravity` 自动切换至 `discovery-refresh`。
+设置 schema v7 在 v5（双轨策略）与 v6（排序、默认思考强度与新会话默认权限模式）之上新增每个 Agent 的 `customModels` 与 `excludedModels`。已保存的 v1–v6 设置会自动无损迁移。
 
 ## 安全性
 

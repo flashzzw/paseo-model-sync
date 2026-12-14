@@ -11,7 +11,7 @@ import {
   providerPreferences,
 } from "../shared/settings";
 
-describe("model-sync settings (v6)", () => {
+describe("model-sync settings (v7)", () => {
   it("defaults autoSyncMode to off, autoRefreshEnabled to false, and defaultRefreshIntervalSec to 300", () => {
     const values = modelSyncSettings.schema.parse({});
     expect(values).toEqual({
@@ -316,6 +316,68 @@ describe("model-sync settings (v6)", () => {
 
     expect(migrated.providers.claude).toEqual({ enabled: true });
     expect(migrated.providers.codex).toEqual({ defaultModeId: "plan" });
+  });
+
+  it("validates and migrates v7 customModels & excludedModels with mutual exclusivity and file-sync preference key sensitivity", () => {
+    const migrated = modelSyncSettings.schema.parse(
+      modelSyncSettings.migrate?.(
+        {
+          providers: {
+            "codex-direct": {
+              customModels: [
+                { id: "gpt-6.3-astra", label: "Older Entry" },
+                {
+                  id: "gpt-6.3-astra",
+                  label: "GPT-6.3 Astra",
+                  thinkingOptions: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                  ],
+                },
+                { id: "   ", label: "Blank Ignored" },
+              ],
+              excludedModels: [
+                "legacy-model",
+                { id: "gpt-6.3-astra", label: "Overridden by custom" },
+                { id: "old-mini", label: "Old Mini" },
+              ],
+            },
+          },
+        },
+        6,
+      ),
+    );
+
+    expect(migrated.providers["codex-direct"]).toEqual({
+      customModels: [
+        {
+          id: "gpt-6.3-astra",
+          label: "GPT-6.3 Astra",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+          ],
+        },
+      ],
+      excludedModels: [
+        { id: "legacy-model", label: "legacy-model" },
+        { id: "old-mini", label: "Old Mini" },
+      ],
+    });
+
+    const withoutCustom = modelSyncSettings.schema.parse({
+      providers: {
+        "codex-direct": {
+          excludedModels: migrated.providers["codex-direct"]?.excludedModels,
+        },
+      },
+    });
+    expect(providerPreferenceKey(migrated, "codex-direct", true, "file-sync")).not.toBe(
+      providerPreferenceKey(withoutCustom, "codex-direct", true, "file-sync"),
+    );
+    expect(providerPreferenceKey(migrated, "codex-direct", true, "discovery-refresh")).toBe(
+      providerPreferenceKey(withoutCustom, "codex-direct", true, "discovery-refresh"),
+    );
   });
 });
 

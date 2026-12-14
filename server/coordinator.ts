@@ -4,6 +4,7 @@ import { extractTransformOptions, transformCatalogModels } from "../shared/catal
 import { diag, type Diagnostic } from "../shared/diagnostics";
 import {
   findSnapshotEntry,
+  mergeCatalogModels,
   normalizeSnapshotModels,
   normalizeSnapshotModes,
   parsePaseoModelList,
@@ -11,6 +12,7 @@ import {
   type ProviderSnapshotLike,
 } from "../shared/model";
 import type {
+  ApplyCatalogEditsOutput,
   CachedProviderResult,
   ClearOverrideOutput,
   HostPlatform,
@@ -130,6 +132,14 @@ export interface SyncCoordinator {
     paseo: CoordinatorPaseo,
     input: { provider: SyncProvider; refresh?: boolean },
   ): Promise<ClearOverrideOutput>;
+  applyCatalogEdits(
+    paseo: CoordinatorPaseo,
+    input: {
+      provider: SyncProvider;
+      removeModelIds?: readonly string[];
+      restoreModels?: readonly PaseoModel[];
+    },
+  ): Promise<ApplyCatalogEditsOutput>;
   dispose(): Promise<void>;
 }
 
@@ -1796,6 +1806,133 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
         written: patchOutcome.written,
         ...(refreshResult ? { refreshResult } : {}),
       };
+    },
+
+    applyCatalogEdits(paseo, input): Promise<ApplyCatalogEditsOutput> {
+      const provider = input.provider;
+      return enqueue(async (): Promise<ApplyCatalogEditsOutput> => {
+        const preferences = await readPreferencesOrThrow();
+        const { config, bindings, snapshot } = await readHostState(paseo, preferences);
+        lastAppliedPreferences ??= preferences;
+        reconcileWatchers(preferences, bindings, { notify: false });
+
+        const binding = bindings.get(provider);
+        if (!binding) {
+          return { status: "skipped", provider, reason: diag("provider_unavailable_for_sync") };
+        }
+        if (binding.status.disabledInPaseo) {
+          return { status: "skipped", provider, reason: diag("provider_disabled_in_paseo") };
+        }
+
+        const hasResolvableFileSource =
+          binding.status.strategy === "file-sync" &&
+          binding.enabled &&
+          binding.status.syncable &&
+          binding.status.sourceOrigin !== "unresolved" &&
+          binding.status.sourceOrigin !== "none";
+
+        let baseModels: PaseoModel[] | undefined;
+        let sources: string[] = [];
+        let fingerprint: string | undefined;
+        let usedFileSource = false;
+
+        let fallback = diag("paseo_read_failed", { provider });
+        try {
+          const current = readConfiguredModels(config, provider, "models");
+          const additional = readConfiguredModels(config, provider, "additionalModels") ?? [];
+
+          if (hasResolvableFileSource) {
+            fallback = diag("file_read_failed", { path: await fallbackSourcePath(binding, provider) });
+            const source = await binding.read();
+            if (source.ok) {
+              baseModels = source.models;
+              sources = source.sources;
+              usedFileSource = true;
+            } else if (source.error.code !== "file_missing") {
+              const errItem: SyncProviderResult = { status: "error", provider, error: source.error };
+              recordOutcome(provider, errItem, { kind: "sync", written: false });
+              notifySubscribers();
+              return errItem;
+            }
+          }
+
+          if (!baseModels) {
+            const configuredEffective = mergeCatalogModels(current ?? [], additional);
+            const liveBase =
+              configuredEffective.length > 0
+                ? configuredEffective
+                : normalizeSnapshotModels(snapshot, provider);
+
+            const removeSet = new Set(input.removeModelIds ?? []);
+            const filtered = removeSet.size > 0
+              ? liveBase.filter((model) => !removeSet.has(model.id))
+              : [...liveBase];
+
+            if (input.restoreModels && input.restoreModels.length > 0) {
+              const presentIds = new Set(filtered.map((model) => model.id));
+              for (const model of input.restoreModels) {
+                if (!presentIds.has(model.id)) {
+                  presentIds.add(model.id);
+                  filtered.push(model);
+                }
+              }
+            }
+            baseModels = filtered;
+          }
+
+          const pref = providerPreferences(preferences, provider);
+          const transformed = transformCatalogModels(baseModels, extractTransformOptions(pref));
+          if (usedFileSource) {
+            fingerprint = JSON.stringify(transformed.models);
+          }
+
+          fallback = diag("paseo_read_failed", { provider });
+          const diff = diffModels(current, transformed.models, additional);
+          const prepared: Extract<PreparedProvider, { status: "ok" }> = {
+            status: "ok",
+            models: diff.next,
+            needsWrite: !sameModels(current ?? [], diff.next) || additional.length > 0,
+            result: {
+              status: "ok",
+              provider,
+              sources,
+              models: diff.models,
+              counts: diff.counts,
+              ...(diff.reordered ? { reordered: true } : {}),
+              ...(additional.length > 0 ? { clearsAdditionalModels: true } : {}),
+              ...(transformed.dedupedCount > 0 ? { dedupedCount: transformed.dedupedCount } : {}),
+            },
+          };
+
+          const applied = await applyPrepared(paseo, provider, prepared, false);
+          recordOutcome(provider, applied, {
+            kind: "sync",
+            written: applied.status === "ok" && applied.written,
+            sourceFingerprint: fingerprint,
+          });
+
+          if (applied.status === "ok" && applied.written) {
+            try {
+              const latestHost = await readHostState(paseo, preferences);
+              reconcileWatchers(preferences, latestHost.bindings, { notify: false });
+            } catch {
+              // Non-fatal: subscribers still receive the apply outcome.
+            }
+          }
+
+          notifySubscribers();
+          return applied;
+        } catch (error) {
+          const errItem: SyncProviderResult = {
+            status: "error",
+            provider,
+            error: safeDiagnostic(error, fallback),
+          };
+          recordOutcome(provider, errItem, { kind: "sync", written: false });
+          notifySubscribers();
+          return errItem;
+        }
+      });
     },
 
     async dispose() {

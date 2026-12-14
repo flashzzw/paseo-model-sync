@@ -388,6 +388,7 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             syncPending={Boolean(openRow && ctrl.isPendingOperation("sync", openRow.provider))}
             refreshPending={Boolean(openRow && ctrl.isPendingOperation("refresh", openRow.provider))}
             clearingOverride={Boolean(openRow && ctrl.isClearingOverride(openRow.provider))}
+            applyingManualEdits={Boolean(openRow && ctrl.isApplyingManualEdits(openRow.provider))}
             inlineConfirm={singleConfirm}
             inlineClearConfirm={Boolean(openRow && ctrl.pendingClearProvider === openRow.provider)}
             locale={locale}
@@ -426,6 +427,24 @@ function SettingsContent({ theme, layout, host }: PluginSurfaceProps) {
             onPreviewBeforeConfirm={ctrl.previewBeforeConfirming}
             onCancelConfirm={ctrl.cancelConfirmation}
             onRetryCatalog={ctrl.refreshAll}
+            onSaveCustomModel={(model, originalId) =>
+              openRow
+                ? ctrl.saveCustomModel(openRow.provider, model, { originalId })
+                : Promise.resolve(false)
+            }
+            onDeleteOrHideModel={(model) =>
+              openRow ? ctrl.deleteOrHideModel(openRow.provider, model) : Promise.resolve(false)
+            }
+            onRestoreHiddenModel={(model) =>
+              openRow ? ctrl.restoreHiddenModel(openRow.provider, model) : Promise.resolve(false)
+            }
+            onRestoreAllHiddenModels={() =>
+              openRow ? ctrl.restoreAllHiddenModels(openRow.provider) : Promise.resolve(false)
+            }
+            onReapplyManualEdits={() =>
+              openRow ? ctrl.reapplyManualCatalogEdits(openRow.provider) : Promise.resolve(false)
+            }
+            onSearchModelsDev={ctrl.queryModelsDev}
           />
 
           <Modal

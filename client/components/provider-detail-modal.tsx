@@ -10,7 +10,8 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { HostPlatform, SourceFormatDescriptor } from "../../shared/rpc";
+import type { PaseoModel } from "../../shared/model";
+import type { HostPlatform, ModelsDevSearchOutput, SourceFormatDescriptor } from "../../shared/rpc";
 import type { AutoSyncMode, CatalogStrategy, SourceFormatId } from "../../shared/settings";
 import { formatDiagnostic, formatSourceFormatLabel, type TranslateFn } from "../diagnostics";
 import {
@@ -591,6 +592,7 @@ export function ProviderDetailModal({
   syncPending,
   refreshPending,
   clearingOverride,
+  applyingManualEdits,
   inlineConfirm,
   inlineClearConfirm,
   locale,
@@ -611,6 +613,12 @@ export function ProviderDetailModal({
   onPreviewBeforeConfirm,
   onCancelConfirm,
   onRetryCatalog,
+  onSaveCustomModel,
+  onDeleteOrHideModel,
+  onRestoreHiddenModel,
+  onRestoreAllHiddenModels,
+  onReapplyManualEdits,
+  onSearchModelsDev,
 }: {
   row: ProviderRowViewModel | undefined;
   formats: readonly SourceFormatDescriptor[];
@@ -627,6 +635,7 @@ export function ProviderDetailModal({
   syncPending: boolean;
   refreshPending: boolean;
   clearingOverride: boolean;
+  applyingManualEdits: boolean;
   inlineConfirm: PendingSyncConfirmation | null;
   inlineClearConfirm: boolean;
   locale: string;
@@ -647,6 +656,17 @@ export function ProviderDetailModal({
   onPreviewBeforeConfirm: () => void;
   onCancelConfirm: () => void;
   onRetryCatalog: () => void;
+  onSaveCustomModel: (model: PaseoModel, originalId?: string) => Promise<boolean>;
+  onDeleteOrHideModel: (model: PaseoModel) => Promise<boolean>;
+  onRestoreHiddenModel: (model: PaseoModel) => Promise<boolean>;
+  onRestoreAllHiddenModels: () => Promise<boolean>;
+  onReapplyManualEdits: () => Promise<boolean>;
+  onSearchModelsDev: (input: {
+    query?: string;
+    provider?: string;
+    limit?: number;
+    forceRefresh?: boolean;
+  }) => Promise<ModelsDevSearchOutput>;
 }) {
   const { t } = useTranslation(messages);
   const translate = t as TranslateFn;
@@ -1087,12 +1107,17 @@ export function ProviderDetailModal({
               <CurrentCatalogView
                 key={`current-${row.provider}`}
                 catalog={row.catalog}
+                baseProvider={row.status.baseProvider}
                 strategy={row.effectiveStrategy}
                 autoSyncMode={autoSyncMode}
                 disabledInPaseo={row.status.disabledInPaseo}
                 modelSortMode={row.effectiveModelSortMode}
                 modelOrder={row.effectiveModelOrder}
                 modelThinkingDefaults={row.effectiveModelThinkingDefaults}
+                customModels={row.effectiveCustomModels}
+                excludedModels={row.effectiveExcludedModels}
+                manualCatalogDrift={row.manualCatalogDrift}
+                applyingManualEdits={applyingManualEdits}
                 savingPreferences={savingThisProvider || settingsBusy}
                 operationBusy={operationBusy}
                 syncPending={syncPending}
@@ -1128,6 +1153,12 @@ export function ProviderDetailModal({
                 onRefresh={onRefresh}
                 onSavePreferences={onSaveSource}
                 onSaveAndSync={onSaveAndSync}
+                onSaveCustomModel={onSaveCustomModel}
+                onDeleteOrHideModel={onDeleteOrHideModel}
+                onRestoreHiddenModel={onRestoreHiddenModel}
+                onRestoreAllHiddenModels={onRestoreAllHiddenModels}
+                onReapplyManualEdits={onReapplyManualEdits}
+                onSearchModelsDev={onSearchModelsDev}
                 theme={theme}
               />
             ) : (

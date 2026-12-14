@@ -1,6 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  applyCatalogEditsRpc,
   clearOverrideRpc,
+  modelsDevSearchRpc,
   previewRpc,
   refreshRpc,
   statusRpc,
@@ -10,6 +12,7 @@ import {
 import { modelSyncSettings } from "./shared/settings";
 import { withLocalPaseo } from "./server/connection";
 import { createSyncCoordinator, paseoHome } from "./server/coordinator";
+import { createModelsDevService, defaultModelsDevCachePath } from "./server/models-dev";
 import { createSessionDefaultsHook } from "./server/session-defaults";
 
 export default function contribute(server: PluginServerContext) {
@@ -31,6 +34,10 @@ export default function contribute(server: PluginServerContext) {
     withBackgroundPaseo: (work) => withLocalPaseo(paseoHome(), work),
   });
 
+  const modelsDev = createModelsDevService({
+    cachePath: defaultModelsDevCachePath(paseoHome()),
+  });
+
   coordinator.start();
 
   const removeSessionHook = server.addHook(
@@ -46,6 +53,8 @@ export default function contribute(server: PluginServerContext) {
   server.handle(syncRpc, (input, { paseo }) => coordinator.sync(paseo, input));
   server.handle(refreshRpc, (input, { paseo }) => coordinator.refresh(paseo, input));
   server.handle(clearOverrideRpc, (input, { paseo }) => coordinator.clearOverride(paseo, input));
+  server.handle(applyCatalogEditsRpc, (input, { paseo }) => coordinator.applyCatalogEdits(paseo, input));
+  server.handle(modelsDevSearchRpc, (input) => modelsDev.search(input));
 
   return async () => {
     removeSessionHook();

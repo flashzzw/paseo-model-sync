@@ -19,7 +19,7 @@ A unified model catalog control plane for Paseo daemons. It inspects every codin
 
 If a `discovery-refresh` provider still has legacy static `providers.<id>.models` in Paseo config (which causes Paseo to mask dynamic discovery), Model Sync automatically highlights the conflict, pauses background refresh for that provider, and offers a confirmed one-click **Clear static override & refresh** action that sets `models: []` and `additionalModels: []` without touching `command` or `env`.
 
-Manage agents, preview or apply file syncs, trigger discovery refreshes, clear static overrides, or configure background automation from **Settings → Plugins → Model Sync → Sync Settings**. The bilingual `en` / `zh-CN` UI communicates over `model-sync.status`, `model-sync.status-stream`, `model-sync.preview`, `model-sync.sync`, `model-sync.refresh`, and `model-sync.clear-override`.
+Manage agents, preview or apply file syncs, add/edit/hide models with `models.dev` lookup, trigger discovery refreshes, clear static overrides, or configure background automation from **Settings → Plugins → Model Sync → Sync Settings**. The bilingual `en` / `zh-CN` UI communicates over `model-sync.status`, `model-sync.status-stream`, `model-sync.preview`, `model-sync.sync`, `model-sync.refresh`, `model-sync.clear-override`, `model-sync.apply-catalog-edits`, and `model-sync.models-dev-search`.
 
 ## Install
 
@@ -63,7 +63,7 @@ An applied file sync replaces that provider's complete model list in source orde
 
 ## Source formats and provider binding
 
-Model Sync decouples **Provider Binding** (strategy, target provider ID, refresh cadence, trigger files) from **Source Format** (how local files are discovered and parsed). See [GLOSSARY.md](./GLOSSARY.md) and [`docs/adr/`](./docs/adr/) for the architecture decisions (ADR-0001..0006).
+Model Sync decouples **Provider Binding** (strategy, target provider ID, refresh cadence, trigger files) from **Source Format** (how local files are discovered and parsed). See [GLOSSARY.md](./GLOSSARY.md) and [`docs/adr/`](./docs/adr/) for the architecture decisions (ADR-0001..0007).
 
 Default strategy & binding priority for each provider:
 1. Explicit user override (`providers.<id>.strategy`, plus optional `sourceFormat`/`sourcePath` for `file-sync` or `refreshIntervalSec`/`watchPaths` for `discovery-refresh`).
@@ -85,6 +85,7 @@ Every file-sync adapter fails closed when custom wrapper scripts, inline config 
 
 ## Catalog transforms & session defaults
 
+- **Manual model additions, hiding & `models.dev` lookup**: Add/edit custom models (`customModels`) or hide unwanted upstream models (`excludedModels`, restorable anytime) on any non-disabled provider — including providers without a local file source such as `codex-direct`. Search the daemon-cached `https://models.dev/` catalog on demand to auto-fill model ID, display name, description, and reasoning effort levels (`low`..`max`), or fill fields manually offline. Writes only `providers.<id>.models` (+ `additionalModels: []`) and detects drift if an external plugin overwrites Paseo's catalog.
 - **Automatic deduplication**: Claude Code deduplicates tier alias / env expansions against explicit `[1m]` picker models (preferring the `[1m]` entry while preserving `isDefault`). All `file-sync` sources also run through exact-ID deduplication and report `dedupedCount` in previews/syncs when duplicates are merged.
 - **Model ordering (`file-sync`)**: Choose `source`, `label-asc`, or `custom` (`modelOrder` with pin-to-top and move up/down controls). `discovery-refresh` providers keep Paseo's native discovery order without writing static `models`.
 - **Per-model default thinking effort**: Click any model's thinking chips in **Current catalog** to set `modelThinkingDefaults[modelId]`. Applied statically to `thinkingOptions[].isDefault` for `file-sync` providers, and dynamically at runtime (composer + `agent.create.before`) for `discovery-refresh` providers.

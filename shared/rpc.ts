@@ -1,7 +1,8 @@
 import { defineRpc, defineSubscription, type RpcOutput, type SubscriptionEvent } from "@getpaseo/plugin";
 import { z } from "zod";
 import { DiagnosticSchema } from "./diagnostics";
-import { DiffCountsSchema, PreviewModelSchema, ProviderModeSchema } from "./model";
+import { DiffCountsSchema, PaseoModelSchema, PreviewModelSchema, ProviderModeSchema } from "./model";
+import { ModelsDevModelSummarySchema, ModelsDevProviderOptionSchema } from "./models-dev";
 import {
   AUTO_SYNC_MODES,
   CATALOG_STRATEGIES,
@@ -258,9 +259,58 @@ export const clearOverrideRpc = defineRpc({
   output: ClearOverrideResultSchema,
 });
 
+/**
+ * Applies saved manual catalog edits (`customModels` / `excludedModels`, plus optional explicit
+ * `removeModelIds` / `restoreModels` for non-file-sync providers) onto a provider's Paseo catalog.
+ */
+export const applyCatalogEditsRpc = defineRpc({
+  name: "model-sync.apply-catalog-edits",
+  input: z.object({
+    provider: providerIdSchema,
+    removeModelIds: z.array(z.string().trim().min(1)).optional(),
+    restoreModels: z.array(PaseoModelSchema).optional(),
+  }),
+  output: SyncProviderResultSchema,
+});
+
+export const ModelsDevSearchOkSchema = z.object({
+  ok: z.literal(true),
+  items: z.array(ModelsDevModelSummarySchema),
+  providers: z.array(ModelsDevProviderOptionSchema),
+  totalModels: z.number().int().nonnegative(),
+  fetchedAt: z.string(),
+  cached: z.boolean(),
+  stale: z.boolean(),
+  warning: DiagnosticSchema.optional(),
+});
+
+export const ModelsDevSearchErrorSchema = z.object({
+  ok: z.literal(false),
+  error: DiagnosticSchema,
+});
+
+export const ModelsDevSearchOutputSchema = z.discriminatedUnion("ok", [
+  ModelsDevSearchOkSchema,
+  ModelsDevSearchErrorSchema,
+]);
+
+/** Searches the daemon-cached https://models.dev/api.json catalog with server-side ranking. */
+export const modelsDevSearchRpc = defineRpc({
+  name: "model-sync.models-dev-search",
+  input: z.object({
+    query: z.string().optional(),
+    provider: z.string().trim().min(1).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    forceRefresh: z.boolean().optional(),
+  }),
+  output: ModelsDevSearchOutputSchema,
+});
+
 export type StatusOutput = RpcOutput<typeof statusRpc>;
 export type StatusSnapshot = SubscriptionEvent<typeof statusSubscription>;
 export type PreviewOutput = RpcOutput<typeof previewRpc>;
 export type SyncOutput = RpcOutput<typeof syncRpc>;
 export type RefreshOutput = RpcOutput<typeof refreshRpc>;
 export type ClearOverrideOutput = RpcOutput<typeof clearOverrideRpc>;
+export type ApplyCatalogEditsOutput = RpcOutput<typeof applyCatalogEditsRpc>;
+export type ModelsDevSearchOutput = RpcOutput<typeof modelsDevSearchRpc>;

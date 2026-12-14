@@ -1014,4 +1014,171 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
 
     await coordinator.dispose();
   });
+
+  it("supports applyCatalogEdits on providers without local file sources (e.g. codex-direct adding gpt-6.3-astra, hiding, restoring, deleting) without touching command/env", async () => {
+    const dir = await makeTempDir();
+    const astra: PaseoModel = {
+      id: "gpt-6.3-astra",
+      label: "GPT-6.3 Astra",
+      description: "Frontier reasoning model",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High" },
+        { id: "max", label: "Max" },
+      ],
+    };
+    const existingCodex: PaseoModel = { id: "gpt-5.4", label: "GPT-5.4", isDefault: true };
+    const existingMini: PaseoModel = { id: "gpt-5.3-codex", label: "GPT-5.3 Codex" };
+
+    const paseo = new FakePaseo(
+      {
+        providers: {
+          "codex-direct": {
+            extends: "codex",
+            label: "Codex Direct",
+            command: ["codex", "-c", "model_provider=direct"],
+            env: { OPENAI_API_KEY: "sk-secret-value" },
+            models: [existingCodex, existingMini],
+          },
+        },
+      },
+      [{ provider: "codex-direct", available: true }],
+    );
+
+    const settings = new FakeSettingsStore({
+      autoSyncMode: "off",
+      providers: {
+        "codex-direct": {
+          customModels: [astra],
+          excludedModels: [existingMini],
+        },
+      },
+    });
+
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      home: () => dir,
+      platform: "linux",
+      env: {},
+    });
+
+    // 1. Add gpt-6.3-astra and hide gpt-5.3-codex on codex-direct (sourceOrigin: unresolved).
+    const applied = await coordinator.applyCatalogEdits(paseo.api, { provider: "codex-direct" });
+    expect(applied.status).toBe("ok");
+    if (applied.status !== "ok") return;
+    expect(applied.written).toBe(true);
+    expect(applied.counts).toMatchObject({ added: 1, removed: 1, unchanged: 1 });
+    expect((paseo.config.providers?.["codex-direct"]?.models as PaseoModel[]).map((m) => m.id)).toEqual([
+      "gpt-5.4",
+      "gpt-6.3-astra",
+    ]);
+    // Security invariant: never touch command/args/env.
+    expect(paseo.config.providers?.["codex-direct"]?.env).toEqual({
+      OPENAI_API_KEY: "sk-secret-value",
+    });
+    expect(paseo.config.providers?.["codex-direct"]?.command).toEqual([
+      "codex",
+      "-c",
+      "model_provider=direct",
+    ]);
+
+    // 2. Restore hidden model immediately without needing upstream re-fetch.
+    settings.update({
+      autoSyncMode: "off",
+      providers: {
+        "codex-direct": {
+          customModels: [astra],
+        },
+      },
+    });
+    const restored = await coordinator.applyCatalogEdits(paseo.api, {
+      provider: "codex-direct",
+      restoreModels: [existingMini],
+    });
+    expect(restored.status).toBe("ok");
+    expect((paseo.config.providers?.["codex-direct"]?.models as PaseoModel[]).map((m) => m.id)).toEqual([
+      "gpt-5.4",
+      "gpt-6.3-astra",
+      "gpt-5.3-codex",
+    ]);
+
+    // 3. Delete custom model directly via removeModelIds.
+    settings.update({ autoSyncMode: "off", providers: {} });
+    const deleted = await coordinator.applyCatalogEdits(paseo.api, {
+      provider: "codex-direct",
+      removeModelIds: ["gpt-6.3-astra"],
+    });
+    expect(deleted.status).toBe("ok");
+    expect((paseo.config.providers?.["codex-direct"]?.models as PaseoModel[]).map((m) => m.id)).toEqual([
+      "gpt-5.4",
+      "gpt-5.3-codex",
+    ]);
+
+    // 4. Disabled provider in Paseo is safely skipped.
+    paseo.config.providers!["codex-direct"]!.enabled = false;
+    const skipped = await coordinator.applyCatalogEdits(paseo.api, { provider: "codex-direct" });
+    expect(skipped).toEqual({
+      status: "skipped",
+      provider: "codex-direct",
+      reason: { code: "provider_disabled_in_paseo" },
+    });
+
+    await coordinator.dispose();
+  });
+
+  it("merges customModels and filters excludedModels consistently during file-sync preview and sync", async () => {
+    const dir = await makeTempDir();
+    const modelsFile = join(dir, "models.json");
+    await writeFile(
+      modelsFile,
+      JSON.stringify({
+        models: [
+          { id: "upstream-keep", label: "Upstream Keep", isDefault: true },
+          { id: "upstream-hide", label: "Upstream Hide" },
+        ],
+      }),
+    );
+
+    const customModel: PaseoModel = { id: "manual-model", label: "Manual Model" };
+    const settings = new FakeSettingsStore({
+      autoSyncMode: "off",
+      providers: {
+        claude: {
+          enabled: true,
+          strategy: "file-sync",
+          sourceFormat: "paseo-models-json",
+          sourcePath: modelsFile,
+          customModels: [customModel],
+          excludedModels: [{ id: "upstream-hide", label: "Upstream Hide" }],
+        },
+      },
+    });
+    const paseo = new FakePaseo();
+
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      home: () => dir,
+      platform: "linux",
+      env: {},
+    });
+
+    const synced = await coordinator.sync(paseo.api, { provider: "claude" });
+    expect(synced.results[0]).toMatchObject({ status: "ok", written: true });
+    expect((paseo.config.providers?.claude?.models as PaseoModel[]).map((m) => m.id)).toEqual([
+      "upstream-keep",
+      "manual-model",
+    ]);
+
+    // Subsequent syncs keep upstream-hide excluded and manual-model present.
+    const secondSync = await coordinator.sync(paseo.api, { provider: "claude" });
+    expect(secondSync.results[0]).toMatchObject({ status: "ok", written: false });
+
+    await coordinator.dispose();
+  });
 });

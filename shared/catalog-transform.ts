@@ -2,6 +2,8 @@ import type { PaseoModel, PaseoThinkingOption } from "./model";
 import type { ModelSortMode, ProviderPreferences } from "./settings";
 
 export interface CatalogTransformOptions {
+  readonly customModels?: readonly PaseoModel[];
+  readonly excludedModelIds?: readonly string[];
   readonly modelSortMode?: ModelSortMode;
   readonly modelOrder?: readonly string[];
   readonly modelThinkingDefaults?: Readonly<Record<string, string>>;
@@ -10,6 +12,116 @@ export interface CatalogTransformOptions {
 export interface CatalogTransformResult {
   readonly models: PaseoModel[];
   readonly dedupedCount: number;
+}
+
+export interface ManualCatalogDrift {
+  readonly hasDrift: boolean;
+  readonly missingCustomIds: string[];
+  readonly outdatedCustomIds: string[];
+  readonly presentExcludedIds: string[];
+}
+
+function sameThinkingList(
+  a: readonly PaseoThinkingOption[] | undefined,
+  b: readonly PaseoThinkingOption[] | undefined,
+): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  return left.every((option, index) => {
+    const other = right[index]!;
+    return (
+      option.id === other.id &&
+      option.label === other.label &&
+      (option.description ?? undefined) === (other.description ?? undefined) &&
+      Boolean(option.isDefault) === Boolean(other.isDefault)
+    );
+  });
+}
+
+function sameManualModelShape(current: PaseoModel, desired: PaseoModel): boolean {
+  return (
+    current.id === desired.id &&
+    current.label === desired.label &&
+    (current.description ?? undefined) === (desired.description ?? undefined) &&
+    (desired.isDefault !== true || current.isDefault === true) &&
+    sameThinkingList(current.thinkingOptions, desired.thinkingOptions)
+  );
+}
+
+/**
+ * Applies per-provider manual catalog edits on top of incoming models:
+ * - Excludes IDs listed in `excludedModelIds` (unless explicitly overridden by `customModels`).
+ * - Replaces matching IDs in-place with `customModels` and appends new `customModels` in order.
+ * - If any custom model sets `isDefault: true`, clears `isDefault` on non-custom models.
+ */
+export function applyManualCatalogEdits(
+  rawModels: readonly PaseoModel[],
+  customModels?: readonly PaseoModel[],
+  excludedModelIds?: readonly string[],
+): PaseoModel[] {
+  const hasCustom = Boolean(customModels && customModels.length > 0);
+  const hasExcluded = Boolean(excludedModelIds && excludedModelIds.length > 0);
+  if (!hasCustom && !hasExcluded) {
+    return [...rawModels];
+  }
+
+  const customById = new Map<string, PaseoModel>();
+  if (customModels) {
+    for (const model of customModels) {
+      customById.set(model.id, model);
+    }
+  }
+
+  const excludedSet = new Set<string>();
+  if (excludedModelIds) {
+    for (const id of excludedModelIds) {
+      if (!customById.has(id)) {
+        excludedSet.add(id);
+      }
+    }
+  }
+
+  const emittedCustom = new Set<string>();
+  const result: PaseoModel[] = [];
+
+  for (const model of rawModels) {
+    if (excludedSet.has(model.id)) continue;
+    const override = customById.get(model.id);
+    if (override) {
+      if (!emittedCustom.has(override.id)) {
+        emittedCustom.add(override.id);
+        result.push(override);
+      }
+      continue;
+    }
+    result.push(model);
+  }
+
+  for (const [id, model] of customById) {
+    if (!emittedCustom.has(id)) {
+      emittedCustom.add(id);
+      result.push(model);
+    }
+  }
+
+  const customDefaults = new Set(
+    [...customById.values()].filter((model) => model.isDefault === true).map((model) => model.id),
+  );
+  if (customDefaults.size === 0) {
+    return result;
+  }
+
+  return result.map((model) => {
+    if (customDefaults.has(model.id)) {
+      return { ...model, isDefault: true };
+    }
+    if (model.isDefault) {
+      const { isDefault: _removed, ...rest } = model;
+      return rest;
+    }
+    return model;
+  });
 }
 
 /**
@@ -145,7 +257,10 @@ export function extractTransformOptions(
   pref: ProviderPreferences | undefined,
 ): CatalogTransformOptions {
   if (!pref) return {};
+  const excludedModelIds = pref.excludedModels?.map((model) => model.id);
   return {
+    ...(pref.customModels && pref.customModels.length > 0 ? { customModels: pref.customModels } : {}),
+    ...(excludedModelIds && excludedModelIds.length > 0 ? { excludedModelIds } : {}),
     ...(pref.modelSortMode !== undefined ? { modelSortMode: pref.modelSortMode } : {}),
     ...(pref.modelOrder !== undefined ? { modelOrder: pref.modelOrder } : {}),
     ...(pref.modelThinkingDefaults !== undefined
@@ -155,14 +270,62 @@ export function extractTransformOptions(
 }
 
 /**
- * Complete post-source catalog transform pipeline: deduplicate → sort → apply default thinking effort.
+ * Complete post-source catalog transform pipeline:
+ * manual edits (exclude + add/override) → deduplicate → sort → apply default thinking effort.
  */
 export function transformCatalogModels(
   rawModels: readonly PaseoModel[],
   options: CatalogTransformOptions = {},
 ): CatalogTransformResult {
-  const { models: deduped, dedupedCount } = deduplicateCatalogModels(rawModels);
+  const edited = applyManualCatalogEdits(rawModels, options.customModels, options.excludedModelIds);
+  const { models: deduped, dedupedCount } = deduplicateCatalogModels(edited);
   const sorted = sortCatalogModels(deduped, options.modelSortMode, options.modelOrder);
   const models = applyThinkingDefaults(sorted, options.modelThinkingDefaults);
   return { models, dedupedCount };
+}
+
+/**
+ * Detects whether saved manual edits (`customModels` / `excludedModels`) are not reflected
+ * in Paseo's live effective catalog (for example after an external plugin such as `codex-direct`
+ * overwrote `providers.<id>.models` from `GET /models`).
+ */
+export function evaluateManualCatalogDrift(
+  effectiveModels: readonly PaseoModel[],
+  customModels?: readonly PaseoModel[],
+  excludedModels?: readonly PaseoModel[],
+  modelThinkingDefaults?: Readonly<Record<string, string>>,
+): ManualCatalogDrift {
+  const byId = new Map(effectiveModels.map((model) => [model.id, model]));
+  const missingCustomIds: string[] = [];
+  const outdatedCustomIds: string[] = [];
+  const presentExcludedIds: string[] = [];
+
+  const expectedCustom = applyThinkingDefaults(customModels ?? [], modelThinkingDefaults);
+  const customIds = new Set<string>();
+  for (const desired of expectedCustom) {
+    customIds.add(desired.id);
+    const live = byId.get(desired.id);
+    if (!live) {
+      missingCustomIds.push(desired.id);
+    } else if (!sameManualModelShape(live, desired)) {
+      outdatedCustomIds.push(desired.id);
+    }
+  }
+
+  for (const excluded of excludedModels ?? []) {
+    if (customIds.has(excluded.id)) continue;
+    if (byId.has(excluded.id)) {
+      presentExcludedIds.push(excluded.id);
+    }
+  }
+
+  return {
+    hasDrift:
+      missingCustomIds.length > 0 ||
+      outdatedCustomIds.length > 0 ||
+      presentExcludedIds.length > 0,
+    missingCustomIds,
+    outdatedCustomIds,
+    presentExcludedIds,
+  };
 }

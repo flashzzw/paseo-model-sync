@@ -53,8 +53,16 @@ The single server-side coordinator owning **Provider** discovery, source file mo
 _Avoid_: Sync engine, auto-sync service, background worker
 
 **Catalog Transform**:
-The shared pure pipeline (`deduplicateCatalogModels` → `sortCatalogModels` → `applyThinkingDefaults`) applied to `file-sync` catalogs before diffing and writing to Paseo, and reused by the settings UI for live preview.
+The shared pure pipeline (`applyManualCatalogEdits` → `deduplicateCatalogModels` → `sortCatalogModels` → `applyThinkingDefaults`) applied before diffing and writing to Paseo, and reused by the settings UI for live preview.
 _Avoid_: Post-processor, model mapper
+
+**Manual Catalog Edits**:
+Per-**Provider** persistent rules (`customModels` and `excludedModels`) that add/override custom models or hide existing catalog models across all non-disabled providers, applied via `file-sync` or on-demand `model-sync.apply-catalog-edits`, with live **Manual Catalog Drift** detection when external writers alter Paseo's catalog.
+_Avoid_: Manual overrides, blacklist
+
+**`models.dev` Catalog Cache**:
+The daemon-host cached index of `https://models.dev/api.json` queried on demand via `model-sync.models-dev-search` to auto-fill `PaseoModel` metadata (ID, display name, description, reasoning effort `thinkingOptions`) without transferring the full upstream payload to clients.
+_Avoid_: Remote model registry
 
 **Session Defaults**:
 Per-**Provider** runtime defaults (`defaultModeId` for new sessions and per-model `modelThinkingDefaults`) pre-selected in draft/new-workspace composers and enforced via the server `agent.create.before` hook when unspecified by the caller, without overriding explicit choices or writing static `models` on `discovery-refresh` providers.

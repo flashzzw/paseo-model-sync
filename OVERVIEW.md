@@ -13,6 +13,7 @@ Open **Settings → Plugins → Model Sync → Sync Settings** to browse agents 
 
 ## Catalog customization & new-session defaults
 
+- **Manual model additions, hiding & `models.dev` lookup**: Add or edit custom models (`customModels`) and hide unwanted upstream models (`excludedModels`, restorable anytime) on any non-disabled provider — including providers without a local file source such as `codex-direct`. Search the daemon-cached `https://models.dev/` catalog on demand to auto-fill model ID, display name, description, and reasoning effort levels (`low`, `medium`, `high`, `xhigh`, `max`, etc.), or enter parameters manually offline. If an external plugin overwrites Paseo's catalog, Model Sync highlights drift and offers one-click **Re-apply rules**.
 - **Deduplication**: Automatically merges duplicate model entries (including Claude explicit `[1m]` picker models vs non-`[1m]` tier alias expansions, preferring the `[1m]` entry and preserving `isDefault`).
 - **Model ordering**: For `file-sync` providers, switch between **Source**, **Name A–Z**, or **Custom** order with pin-to-top and move up/down controls, with separate **Save order** and **Save & sync** actions.
 - **Per-model default thinking effort**: Click any model's thinking chip directly in **Current catalog** to customize its default effort. Applied statically to `thinkingOptions[].isDefault` for `file-sync` providers and at runtime (composer + `agent.create.before`) for `discovery-refresh` providers without writing static overrides.
@@ -25,7 +26,7 @@ Open **Settings → Plugins → Model Sync → Sync Settings** to browse agents 
 
 ## Settings migration
 
-Settings schema v6 adds per-provider `modelSortMode`, `modelOrder`, `modelThinkingDefaults`, and `defaultModeId` on top of v5's dual-strategy fields. Saved v1–v5 settings migrate automatically without data loss.
+Settings schema v7 adds per-provider `customModels` and `excludedModels` on top of v6's sorting/session-default fields and v5's dual-strategy fields. Saved v1–v6 settings migrate automatically without data loss.
 
 ## Safety
 

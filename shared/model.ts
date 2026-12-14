@@ -18,6 +18,36 @@ export const PaseoModelSchema = z.object({
 export type PaseoModel = z.output<typeof PaseoModelSchema>;
 export type PaseoThinkingOption = z.output<typeof PaseoThinkingOptionSchema>;
 
+export const STANDARD_EFFORT_VALUES = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+] as const;
+
+const EFFORT_LABELS: Record<string, string> = {
+  auto: "Auto",
+  default: "Default",
+  none: "None",
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+  ultra: "Ultra",
+  persistent: "Persistent",
+};
+
+export function effortLabel(id: string): string {
+  return EFFORT_LABELS[id] ?? (id ? id[0]!.toUpperCase() + id.slice(1) : id);
+}
+
 export interface SnapshotThinkingOptionLike {
   readonly id: string;
   readonly label: string;

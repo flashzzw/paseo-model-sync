@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyManualCatalogEdits,
   applyThinkingDefaults,
   deduplicateCatalogModels,
+  evaluateManualCatalogDrift,
   extractTransformOptions,
   sortCatalogModels,
   transformCatalogModels,
@@ -146,5 +148,96 @@ describe("transformCatalogModels", () => {
       { id: "medium", label: "Medium" },
       { id: "high", label: "High" },
     ]);
+  });
+
+  it("applies manual customModels and excludedModels inside transformCatalogModels", () => {
+    const astra: PaseoModel = {
+      id: "gpt-6.3-astra",
+      label: "GPT-6.3 Astra",
+      isDefault: true,
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium", isDefault: true },
+        { id: "high", label: "High" },
+      ],
+    };
+    const edited = applyManualCatalogEdits(sampleModels, [astra], ["beta-model"]);
+    expect(edited.map((m) => m.id)).toEqual(["zeta-model", "alpha-model", "gpt-6.3-astra"]);
+    // Previous default is cleared when custom model claims isDefault.
+    expect(edited.find((m) => m.id === "alpha-model")?.isDefault).toBeUndefined();
+    expect(edited.find((m) => m.id === "gpt-6.3-astra")?.isDefault).toBe(true);
+
+    // Custom model with matching ID overrides existing entry in-place even if also listed in excluded.
+    const overrideAlpha: PaseoModel = { id: "alpha-model", label: "Alpha Custom" };
+    const overridden = applyManualCatalogEdits(sampleModels, [overrideAlpha], ["alpha-model"]);
+    expect(overridden[1]).toEqual({ id: "alpha-model", label: "Alpha Custom" });
+
+    // Full transform pipeline: manual edits -> dedup -> sort -> thinking defaults.
+    const options = extractTransformOptions({
+      customModels: [astra],
+      excludedModels: [{ id: "beta-model", label: "Beta" }],
+      modelSortMode: "label-asc",
+      modelThinkingDefaults: { "gpt-6.3-astra": "high" },
+    });
+    const transformed = transformCatalogModels(sampleModels, options);
+    expect(transformed.models.map((m) => m.id)).toEqual([
+      "alpha-model",
+      "gpt-6.3-astra",
+      "zeta-model",
+    ]);
+    expect(
+      transformed.models
+        .find((m) => m.id === "gpt-6.3-astra")
+        ?.thinkingOptions?.find((o) => o.isDefault)?.id,
+    ).toBe("high");
+  });
+
+  it("detects manual catalog drift for missing custom models, outdated custom models, and present excluded models", () => {
+    const astra: PaseoModel = {
+      id: "gpt-6.3-astra",
+      label: "GPT-6.3 Astra",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium", isDefault: true },
+      ],
+    };
+    const hiddenBeta: PaseoModel = { id: "beta-model", label: "Beta" };
+
+    // Clean state: custom present and matching, excluded absent.
+    const clean = evaluateManualCatalogDrift(
+      [sampleModels[0]!, astra],
+      [astra],
+      [hiddenBeta],
+      undefined,
+    );
+    expect(clean.hasDrift).toBe(false);
+
+    // Drifted state: upstream plugin overwrote catalog (astra missing, beta resurrected).
+    const drifted = evaluateManualCatalogDrift(
+      sampleModels,
+      [astra],
+      [hiddenBeta],
+      undefined,
+    );
+    expect(drifted).toEqual({
+      hasDrift: true,
+      missingCustomIds: ["gpt-6.3-astra"],
+      outdatedCustomIds: [],
+      presentExcludedIds: ["beta-model"],
+    });
+
+    // Outdated custom model (label changed in Paseo vs saved custom entry).
+    const outdated = evaluateManualCatalogDrift(
+      [{ ...astra, label: "Old Label" }],
+      [astra],
+      [],
+      undefined,
+    );
+    expect(outdated).toEqual({
+      hasDrift: true,
+      missingCustomIds: [],
+      outdatedCustomIds: ["gpt-6.3-astra"],
+      presentExcludedIds: [],
+    });
   });
 });

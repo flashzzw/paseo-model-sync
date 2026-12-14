@@ -683,4 +683,57 @@ describe("workspace-state pure projections (4 groups + dual strategy)", () => {
     expect(claude.effectiveModelThinkingDefaults).toEqual({ m1: "high" });
     expect(claude.effectiveDefaultModeId).toBe("plan");
   });
+
+  it("projects customModels, excludedModels, and detects manualCatalogDrift against live Paseo catalog", () => {
+    const snapshot: StatusSnapshot = {
+      version: "0.6.0",
+      platform: "linux",
+      autoSyncMode: "off",
+      autoRefreshEnabled: false,
+      defaultRefreshIntervalSec: 300,
+      catalogVersion: 0,
+      formats: [],
+      providers: [
+        providerStatus({
+          provider: "codex-direct",
+          baseProvider: "codex",
+          sourceOrigin: "unresolved",
+          syncable: false,
+        }),
+      ],
+    };
+    const prefs = modelSyncSettings.schema.parse({
+      providers: {
+        "codex-direct": {
+          customModels: [{ id: "gpt-6.3-astra", label: "GPT-6.3 Astra" }],
+          excludedModels: [{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex" }],
+        },
+      },
+    });
+    const catalogs = parseAllProviderCatalogs(
+      {
+        providers: {
+          "codex-direct": {
+            models: [
+              { id: "gpt-5.4", label: "GPT-5.4" },
+              { id: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
+            ],
+          },
+        },
+      },
+      undefined,
+      ["codex-direct"],
+    );
+
+    const roster = deriveWorkspaceRoster(snapshot, prefs, catalogs, {});
+    const row = roster.all[0]!;
+    expect(row.effectiveCustomModels.map((m) => m.id)).toEqual(["gpt-6.3-astra"]);
+    expect(row.effectiveExcludedModels.map((m) => m.id)).toEqual(["gpt-5.3-codex"]);
+    expect(row.manualCatalogDrift).toEqual({
+      hasDrift: true,
+      missingCustomIds: ["gpt-6.3-astra"],
+      outdatedCustomIds: [],
+      presentExcludedIds: ["gpt-5.3-codex"],
+    });
+  });
 });

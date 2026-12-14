@@ -3,8 +3,10 @@ import { extname, isAbsolute, join, normalize, win32 } from "node:path";
 import { parse as parseToml, type TomlTable } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 import { diag, type Diagnostic } from "../../shared/diagnostics";
-import type { PaseoModel } from "../../shared/model";
+import { effortLabel, type PaseoModel } from "../../shared/model";
 import { fsErrorCode, isMissingFile } from "../errors";
+
+export { effortLabel };
 
 export type ModelSourceResult =
   | { ok: true; models: PaseoModel[]; sources: string[] }
@@ -16,23 +18,6 @@ export type SafeParseResult<T = unknown> =
 
 export const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
 export const PI_EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
-const EFFORT_LABELS: Record<string, string> = {
-  auto: "Auto",
-  default: "Default",
-  none: "None",
-  off: "Off",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra High",
-  max: "Max",
-};
-
-export function effortLabel(id: string): string {
-  return EFFORT_LABELS[id] ?? (id ? id[0]!.toUpperCase() + id.slice(1) : id);
-}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

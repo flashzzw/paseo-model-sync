@@ -1,4 +1,8 @@
-import { hasPreviewChanges, type ModelChangeKind, type PreviewModel } from "../shared/model";
+import {
+  evaluateManualCatalogDrift,
+  type ManualCatalogDrift,
+} from "../shared/catalog-transform";
+import { hasPreviewChanges, type ModelChangeKind, type PaseoModel, type PreviewModel } from "../shared/model";
 import type {
   CachedProviderResult,
   HostPlatform,
@@ -38,6 +42,9 @@ export interface ProviderRowViewModel {
   readonly effectiveModelOrder?: readonly string[];
   readonly effectiveModelThinkingDefaults?: Readonly<Record<string, string>>;
   readonly effectiveDefaultModeId?: string;
+  readonly effectiveCustomModels: readonly PaseoModel[];
+  readonly effectiveExcludedModels: readonly PaseoModel[];
+  readonly manualCatalogDrift: ManualCatalogDrift;
   readonly effectiveStaticOverrideMasking: boolean;
   readonly group: RosterGroupKind;
   readonly needsAttention: boolean;
@@ -157,6 +164,8 @@ export function deriveWorkspaceRoster(
     const effectiveModelOrder = pref?.modelOrder;
     const effectiveModelThinkingDefaults = pref?.modelThinkingDefaults;
     const effectiveDefaultModeId = pref?.defaultModeId;
+    const effectiveCustomModels = pref?.customModels ?? [];
+    const effectiveExcludedModels = pref?.excludedModels ?? [];
     const effectiveSyncable =
       effectiveStrategy === "file-sync" && (status.syncable || effectiveSourceFormat !== undefined);
     const effectiveRefreshable = effectiveStrategy === "discovery-refresh";
@@ -176,6 +185,20 @@ export function deriveWorkspaceRoster(
         : status.enabled);
 
     const catalog = catalogs[provider];
+    const manualCatalogDrift =
+      !status.disabledInPaseo && catalog
+        ? evaluateManualCatalogDrift(
+            catalog.effectiveModels,
+            effectiveCustomModels,
+            effectiveExcludedModels,
+            effectiveModelThinkingDefaults,
+          )
+        : {
+            hasDrift: false,
+            missingCustomIds: [],
+            outdatedCustomIds: [],
+            presentExcludedIds: [],
+          };
     const staticModelsCount =
       catalog?.configured.state === "configured"
         ? catalog.configured.models.length
@@ -230,6 +253,9 @@ export function deriveWorkspaceRoster(
       effectiveModelOrder,
       effectiveModelThinkingDefaults,
       effectiveDefaultModeId,
+      effectiveCustomModels,
+      effectiveExcludedModels,
+      manualCatalogDrift,
       effectiveStaticOverrideMasking,
       group,
       needsAttention,

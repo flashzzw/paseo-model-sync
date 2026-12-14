@@ -8,14 +8,19 @@ import {
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { type PaseoModel } from "../shared/model";
 import {
+  applyCatalogEditsRpc,
   clearOverrideRpc,
+  modelsDevSearchRpc,
   previewRpc,
   refreshRpc,
   statusRpc,
   statusSubscription,
   syncRpc,
+  type ApplyCatalogEditsOutput,
   type ClearOverrideOutput,
+  type ModelsDevSearchOutput,
   type StatusSnapshot,
 } from "../shared/rpc";
 import {
@@ -79,6 +84,10 @@ export interface ProviderSourcePatch {
   modelThinkingDefaults?: Record<string, string> | null;
   /** Pass `null` to follow Paseo's built-in default mode. */
   defaultModeId?: string | null;
+  /** Pass `null` or `[]` to clear manually added/customized models. */
+  customModels?: PaseoModel[] | null;
+  /** Pass `null` or `[]` to clear hidden/excluded models. */
+  excludedModels?: PaseoModel[] | null;
 }
 
 const EMPTY_INPUT: Record<string, never> = {};
@@ -95,6 +104,8 @@ export function useModelSyncController(hostId: string) {
   const sync = useRpc(syncRpc);
   const refresh = useRpc(refreshRpc);
   const clearOverride = useRpc(clearOverrideRpc);
+  const applyCatalogEdits = useRpc(applyCatalogEditsRpc);
+  const searchModelsDev = useRpc(modelsDevSearchRpc);
 
   const [openProviderId, setOpenProviderId] = useState<SyncProvider | null>(null);
   const [activeTabByProvider, setActiveTabByProvider] = useState<Partial<Record<SyncProvider, InspectorTab>>>({});
@@ -295,6 +306,54 @@ export function useModelSyncController(hostId: string) {
     },
   });
 
+  const applyCatalogEditsMutation = useMutation({
+    mutationFn: async (input: {
+      provider: SyncProvider;
+      removeModelIds?: string[];
+      restoreModels?: PaseoModel[];
+    }): Promise<ApplyCatalogEditsOutput> => applyCatalogEdits(input),
+    retry: false,
+    networkMode: "always",
+    onSuccess: (result, variables) => {
+      const now = Date.now();
+      if (result.status === "error") {
+        toast.error(errorMessage({ diagnostic: result.error }, translate));
+        return;
+      }
+      if (result.status === "skipped") {
+        toast.show(errorMessage({ diagnostic: result.reason }, translate), { variant: "info" });
+        return;
+      }
+
+      setResultsByProvider((prev) => ({
+        ...prev,
+        [variables.provider]: {
+          kind: "sync",
+          dryRun: false,
+          result,
+          updatedAt: now,
+        },
+      }));
+
+      if (result.written) {
+        toast.show(t("toast.manualEditsApplied"), { variant: "success", durationMs: 2200 });
+        void currentConfig.refetch();
+        void providerSnapshot.refetch();
+      } else {
+        toast.show(t("toast.manualEditsUpToDate"), { variant: "info", durationMs: 1800 });
+      }
+    },
+    onError: (error) => {
+      toast.error(errorMessage(error, translate));
+    },
+    onSettled: () => {
+      actionLock.current = false;
+      if (subscriptionState.status !== "live") {
+        void statusQuery.refetch();
+      }
+    },
+  });
+
   const catalogs = useMemo(
     () => parseAllProviderCatalogs(currentConfig.data, providerSnapshot.data, providerIds),
     [currentConfig.data, providerIds, providerSnapshot.data],
@@ -318,7 +377,10 @@ export function useModelSyncController(hostId: string) {
     (saveFailed ? t("settingsState.saveFailedFallback") : null);
 
   const settingsBusy = settings.saving || settingsAction !== null;
-  const operationBusy = operation.isPending || clearOverrideMutation.isPending;
+  const operationBusy =
+    operation.isPending ||
+    clearOverrideMutation.isPending ||
+    applyCatalogEditsMutation.isPending;
 
   const commonDisabled =
     settingsBusy ||
@@ -391,7 +453,11 @@ export function useModelSyncController(hostId: string) {
     await persistPreferences({ defaultRefreshIntervalSec });
   }
 
-  async function saveProvider(provider: SyncProvider, patch: ProviderSourcePatch): Promise<boolean> {
+  async function saveProvider(
+    provider: SyncProvider,
+    patch: ProviderSourcePatch,
+    options?: { silentToast?: boolean },
+  ): Promise<boolean> {
     if (settings.status !== "ready") return false;
     const row = roster.all.find((item) => item.provider === provider);
     if (!row || row.status.disabledInPaseo) return false;
@@ -499,6 +565,49 @@ export function useModelSyncController(hostId: string) {
         delete nextProvider.defaultModeId;
       }
     }
+    if (patch.customModels !== undefined) {
+      if (patch.customModels === null || patch.customModels.length === 0) {
+        delete nextProvider.customModels;
+      } else {
+        const byId = new Map<string, PaseoModel>();
+        for (const model of patch.customModels) {
+          const id = model.id.trim();
+          if (!id) continue;
+          byId.set(id, {
+            ...model,
+            id,
+            label: model.label.trim() || id,
+          });
+        }
+        if (byId.size > 0) {
+          nextProvider.customModels = [...byId.values()];
+        } else {
+          delete nextProvider.customModels;
+        }
+      }
+    }
+    if (patch.excludedModels !== undefined) {
+      if (patch.excludedModels === null || patch.excludedModels.length === 0) {
+        delete nextProvider.excludedModels;
+      } else {
+        const customIds = new Set((nextProvider.customModels ?? []).map((model) => model.id));
+        const byId = new Map<string, PaseoModel>();
+        for (const model of patch.excludedModels) {
+          const id = model.id.trim();
+          if (!id || customIds.has(id)) continue;
+          byId.set(id, {
+            ...model,
+            id,
+            label: model.label.trim() || id,
+          });
+        }
+        if (byId.size > 0) {
+          nextProvider.excludedModels = [...byId.values()];
+        } else {
+          delete nextProvider.excludedModels;
+        }
+      }
+    }
 
     const nextProviders = { ...(settings.values.providers ?? {}) };
     if (
@@ -511,14 +620,19 @@ export function useModelSyncController(hostId: string) {
       nextProvider.modelSortMode === undefined &&
       nextProvider.modelOrder === undefined &&
       nextProvider.modelThinkingDefaults === undefined &&
-      nextProvider.defaultModeId === undefined
+      nextProvider.defaultModeId === undefined &&
+      nextProvider.customModels === undefined &&
+      nextProvider.excludedModels === undefined
     ) {
       delete nextProviders[provider];
     } else {
       nextProviders[provider] = nextProvider;
     }
 
-    const saved = await persistPreferences({ providers: nextProviders }, { provider });
+    const saved = await persistPreferences(
+      { providers: nextProviders },
+      { provider, silentToast: options?.silentToast },
+    );
     if (
       saved &&
       (patch.enabled === false ||
@@ -528,7 +642,9 @@ export function useModelSyncController(hostId: string) {
         patch.watchPaths !== undefined ||
         patch.modelSortMode !== undefined ||
         patch.modelOrder !== undefined ||
-        patch.modelThinkingDefaults !== undefined)
+        patch.modelThinkingDefaults !== undefined ||
+        patch.customModels !== undefined ||
+        patch.excludedModels !== undefined)
     ) {
       setResultsByProvider((prev) => {
         if (!prev[provider]) return prev;
@@ -560,6 +676,165 @@ export function useModelSyncController(hostId: string) {
       refreshIntervalSec: null,
       watchPaths: null,
     });
+  }
+
+  async function runApplyCatalogEdits(
+    input: {
+      provider: SyncProvider;
+      removeModelIds?: string[];
+      restoreModels?: PaseoModel[];
+    },
+    options?: { ignoreSettingsBusy?: boolean },
+  ): Promise<boolean> {
+    if (
+      actionLock.current ||
+      operationBusy ||
+      (!options?.ignoreSettingsBusy && settingsBusy)
+    ) {
+      return false;
+    }
+    actionLock.current = true;
+    try {
+      const res = await applyCatalogEditsMutation.mutateAsync(input);
+      return res.status === "ok";
+    } catch {
+      return false;
+    }
+  }
+
+  async function saveCustomModel(
+    provider: SyncProvider,
+    model: PaseoModel,
+    options?: { originalId?: string; applyNow?: boolean },
+  ): Promise<boolean> {
+    if (settings.status !== "ready") return false;
+    const pref = providerPreferences(settings.values, provider);
+    const existingCustom = pref?.customModels ?? [];
+    const existingExcluded = pref?.excludedModels ?? [];
+    const originalId = options?.originalId?.trim();
+    const renamedCustom =
+      Boolean(originalId) &&
+      originalId !== model.id &&
+      existingCustom.some((item) => item.id === originalId);
+
+    const nextCustom: PaseoModel[] = [];
+    let replaced = false;
+    for (const item of existingCustom) {
+      if (renamedCustom && item.id === originalId) continue;
+      if (item.id === model.id) {
+        nextCustom.push(model);
+        replaced = true;
+      } else {
+        // Clear previous custom default if the newly saved custom model claims isDefault.
+        nextCustom.push(model.isDefault && item.isDefault ? { ...item, isDefault: false } : item);
+      }
+    }
+    if (!replaced) {
+      nextCustom.push(model);
+    }
+
+    const nextExcluded = existingExcluded.filter((item) => item.id !== model.id);
+    const applyNow = options?.applyNow !== false;
+    const saved = await saveProvider(
+      provider,
+      {
+        customModels: nextCustom,
+        excludedModels: nextExcluded.length > 0 ? nextExcluded : null,
+      },
+      { silentToast: applyNow },
+    );
+    if (!saved) return false;
+    if (!applyNow) return true;
+    return runApplyCatalogEdits(
+      {
+        provider,
+        ...(renamedCustom && originalId ? { removeModelIds: [originalId] } : {}),
+      },
+      { ignoreSettingsBusy: true },
+    );
+  }
+
+  async function deleteOrHideModel(provider: SyncProvider, model: PaseoModel): Promise<boolean> {
+    if (settings.status !== "ready") return false;
+    const pref = providerPreferences(settings.values, provider);
+    const existingCustom = pref?.customModels ?? [];
+    const existingExcluded = pref?.excludedModels ?? [];
+    const isCustom = existingCustom.some((item) => item.id === model.id);
+
+    if (isCustom) {
+      const nextCustom = existingCustom.filter((item) => item.id !== model.id);
+      const saved = await saveProvider(
+        provider,
+        { customModels: nextCustom.length > 0 ? nextCustom : null },
+        { silentToast: true },
+      );
+      if (!saved) return false;
+      return runApplyCatalogEdits(
+        { provider, removeModelIds: [model.id] },
+        { ignoreSettingsBusy: true },
+      );
+    }
+
+    const nextExcluded = existingExcluded.some((item) => item.id === model.id)
+      ? existingExcluded
+      : [...existingExcluded, model];
+    const saved = await saveProvider(
+      provider,
+      { excludedModels: nextExcluded },
+      { silentToast: true },
+    );
+    if (!saved) return false;
+    return runApplyCatalogEdits({ provider }, { ignoreSettingsBusy: true });
+  }
+
+  async function restoreHiddenModel(provider: SyncProvider, model: PaseoModel): Promise<boolean> {
+    if (settings.status !== "ready") return false;
+    const pref = providerPreferences(settings.values, provider);
+    const existingExcluded = pref?.excludedModels ?? [];
+    const nextExcluded = existingExcluded.filter((item) => item.id !== model.id);
+    const saved = await saveProvider(
+      provider,
+      { excludedModels: nextExcluded.length > 0 ? nextExcluded : null },
+      { silentToast: true },
+    );
+    if (!saved) return false;
+    return runApplyCatalogEdits(
+      { provider, restoreModels: [model] },
+      { ignoreSettingsBusy: true },
+    );
+  }
+
+  async function restoreAllHiddenModels(provider: SyncProvider): Promise<boolean> {
+    if (settings.status !== "ready") return false;
+    const pref = providerPreferences(settings.values, provider);
+    const existingExcluded = pref?.excludedModels ?? [];
+    if (existingExcluded.length === 0) return true;
+    const saved = await saveProvider(provider, { excludedModels: null }, { silentToast: true });
+    if (!saved) return false;
+    return runApplyCatalogEdits(
+      { provider, restoreModels: existingExcluded },
+      { ignoreSettingsBusy: true },
+    );
+  }
+
+  async function reapplyManualCatalogEdits(provider: SyncProvider): Promise<boolean> {
+    return runApplyCatalogEdits({ provider });
+  }
+
+  function isApplyingManualEdits(provider: SyncProvider): boolean {
+    return (
+      applyCatalogEditsMutation.isPending &&
+      applyCatalogEditsMutation.variables?.provider === provider
+    );
+  }
+
+  async function queryModelsDev(input: {
+    query?: string;
+    provider?: string;
+    limit?: number;
+    forceRefresh?: boolean;
+  }): Promise<ModelsDevSearchOutput> {
+    return searchModelsDev(input);
   }
 
   async function reloadSettings() {
@@ -765,6 +1040,13 @@ export function useModelSyncController(hostId: string) {
     confirmClearOverride,
     cancelClearOverride,
     isClearingOverride,
+    isApplyingManualEdits,
+    saveCustomModel,
+    deleteOrHideModel,
+    restoreHiddenModel,
+    restoreAllHiddenModels,
+    reapplyManualCatalogEdits,
+    queryModelsDev,
     settingsBusy,
     savingGlobal,
     savingProviderId,

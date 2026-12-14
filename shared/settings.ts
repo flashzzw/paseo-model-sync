@@ -1,5 +1,6 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { PaseoModelSchema, type PaseoModel } from "./model";
 
 export const AUTO_SYNC_MODES = ["off", "preview", "apply"] as const;
 export type AutoSyncMode = (typeof AUTO_SYNC_MODES)[number];
@@ -42,6 +43,8 @@ const providerPreferencesSchema = z.object({
   modelOrder: z.array(nonEmptyTrimmedStringSchema).optional(),
   modelThinkingDefaults: z.record(nonEmptyTrimmedStringSchema, nonEmptyTrimmedStringSchema).optional(),
   defaultModeId: nonEmptyTrimmedStringSchema.optional(),
+  customModels: z.array(PaseoModelSchema).optional(),
+  excludedModels: z.array(PaseoModelSchema).optional(),
 });
 export type ProviderPreferences = z.output<typeof providerPreferencesSchema>;
 
@@ -60,8 +63,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function normalizeModelEntry(raw: unknown): PaseoModel | undefined {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { id: trimmed, label: trimmed } : undefined;
+  }
+  const parsed = PaseoModelSchema.safeParse(raw);
+  if (!parsed.success) return undefined;
+  const id = parsed.data.id.trim();
+  const label = parsed.data.label.trim() || id;
+  if (!id) return undefined;
+  const description = parsed.data.description?.trim();
+  const thinkingOptions = parsed.data.thinkingOptions
+    ?.map((option) => ({
+      id: option.id.trim(),
+      label: option.label.trim() || option.id.trim(),
+      ...(option.description?.trim() ? { description: option.description.trim() } : {}),
+      ...(option.isDefault === true ? { isDefault: true } : {}),
+    }))
+    .filter((option) => option.id.length > 0);
+  return {
+    id,
+    label,
+    ...(description ? { description } : {}),
+    ...(parsed.data.isDefault !== undefined ? { isDefault: parsed.data.isDefault } : {}),
+    ...(thinkingOptions && thinkingOptions.length > 0 ? { thinkingOptions } : {}),
+  };
+}
+
+function normalizeModelList(raw: unknown, allowStringFallback = false): PaseoModel[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, PaseoModel>();
+  for (const item of raw) {
+    if (!allowStringFallback && typeof item === "string") continue;
+    const normalized = normalizeModelEntry(item);
+    if (!normalized) continue;
+    byId.set(normalized.id, normalized);
+  }
+  return [...byId.values()];
+}
+
 /**
- * Migrates v1/v2/v3/v4/v5 preferences into v6:
+ * Migrates v1/v2/v3/v4/v5/v6 preferences into v7:
  * - Maps legacy `(autoSync, dryRun)` into `autoSyncMode` (`off` | `preview` | `apply`).
  * - Folds legacy top-level `claude`/`codex`/`antigravity` booleans into `providers.<id>.enabled`
  *   without overwriting an explicit per-provider value.
@@ -70,6 +113,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  *   (including `antigravity` and ACP providers) inherit v5+ automatic strategy resolution.
  * - Initializes `autoRefreshEnabled: false` and `defaultRefreshIntervalSec: 300` when absent.
  * - Deduplicates `modelOrder` and normalizes empty `modelThinkingDefaults` for v6 preferences.
+ * - Normalizes & deduplicates per-provider `customModels` and `excludedModels` for v7 preferences,
+ *   keeping them mutually exclusive (`customModels` takes precedence).
  */
 export function migratePreferences(raw: unknown): ModelSyncPreferences {
   if (!isRecord(raw)) {
@@ -142,6 +187,21 @@ export function migratePreferences(raw: unknown): ModelSyncPreferences {
           delete cloned.defaultModeId;
         }
       }
+      const customModels = normalizeModelList(cloned.customModels, false);
+      if (customModels.length > 0) {
+        cloned.customModels = customModels;
+      } else {
+        delete cloned.customModels;
+      }
+      const customIds = new Set(customModels.map((model) => model.id));
+      const excludedModels = normalizeModelList(cloned.excludedModels, true).filter(
+        (model) => !customIds.has(model.id),
+      );
+      if (excludedModels.length > 0) {
+        cloned.excludedModels = excludedModels;
+      } else {
+        delete cloned.excludedModels;
+      }
       nextProviders[id] = cloned;
     }
   }
@@ -173,7 +233,7 @@ export function migratePreferences(raw: unknown): ModelSyncPreferences {
 export const modelSyncSettings = defineSettings({
   id: "preferences",
   scope: "host",
-  version: 6,
+  version: 7,
   schema: preferencesSchema,
   migrate: (values) => migratePreferences(values),
 });
@@ -246,5 +306,7 @@ export function providerPreferenceKey(
     entry?.modelSortMode ?? "source",
     entry?.modelOrder ?? null,
     stableRecordEntries(entry?.modelThinkingDefaults),
+    entry?.customModels ?? null,
+    entry?.excludedModels?.map((model) => model.id) ?? null,
   ]);
 }
