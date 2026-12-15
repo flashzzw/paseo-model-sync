@@ -48,7 +48,10 @@ export function localConnectionTarget(listen: string): string {
 }
 
 /** A short-lived local SDK connection also works before any UI or hook has run. */
-export async function withLocalPaseo<T>(home: string, work: (paseo: PaseoApi) => Promise<T>): Promise<T> {
+export async function withLocalPaseo<T>(
+  home: string,
+  work: (paseo: PaseoApi, client: ReturnType<typeof createHostClient>) => Promise<T>,
+): Promise<T> {
   let client: ReturnType<typeof createHostClient> | undefined;
   try {
     const lockPath = join(home, "paseo.pid");
@@ -88,7 +91,7 @@ export async function withLocalPaseo<T>(home: string, work: (paseo: PaseoApi) =>
     throw diagnosticError("paseo_connection_failed");
   }
   try {
-    return await work(createPaseoApi(client));
+    return await work(createPaseoApi(client), client);
   } finally {
     await client.close();
   }

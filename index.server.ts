@@ -5,12 +5,14 @@ import {
   modelsDevSearchRpc,
   previewRpc,
   refreshRpc,
+  resolveCodexDirectCatalogRpc,
   statusRpc,
   statusSubscription,
   syncRpc,
 } from "./shared/rpc";
 import { modelSyncSettings } from "./shared/settings";
 import { withLocalPaseo } from "./server/connection";
+import { applyCodexDirectCatalog, resolveCodexDirectCatalog } from "./server/codex-direct";
 import { createSyncCoordinator, paseoHome } from "./server/coordinator";
 import { createModelsDevService, defaultModelsDevCachePath } from "./server/models-dev";
 import { createSessionDefaultsHook } from "./server/session-defaults";
@@ -32,6 +34,7 @@ export default function contribute(server: PluginServerContext) {
         listener(state.status === "ready" ? { status: "ready", values: state.values } : { status: "error" });
       }),
     withBackgroundPaseo: (work) => withLocalPaseo(paseoHome(), work),
+    applyCodexDirectCatalog: () => applyCodexDirectCatalog(paseoHome()),
   });
 
   const modelsDev = createModelsDevService({
@@ -54,6 +57,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(refreshRpc, (input, { paseo }) => coordinator.refresh(paseo, input));
   server.handle(clearOverrideRpc, (input, { paseo }) => coordinator.clearOverride(paseo, input));
   server.handle(applyCatalogEditsRpc, (input, { paseo }) => coordinator.applyCatalogEdits(paseo, input));
+  server.handle(resolveCodexDirectCatalogRpc, async ({ models }) => {
+    const state = await readSettings();
+    if (state.status !== "ready") throw new Error("Model Sync settings are unavailable.");
+    return { models: resolveCodexDirectCatalog(models, state.values) };
+  });
   server.handle(modelsDevSearchRpc, (input) => modelsDev.search(input));
 
   return async () => {

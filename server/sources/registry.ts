@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { isCodexDirectProfile } from "../codex-direct";
 import { diag, type Diagnostic } from "../../shared/diagnostics";
 import type { SourceFormatDescriptor, SyncProviderStatus } from "../../shared/rpc";
 import {
@@ -246,12 +247,16 @@ export function createSourceRegistry(
         const autoAdapter =
           (baseProvider ? byBaseProvider.get(baseProvider) : undefined) ??
           byProviderId.get(provider);
-        const defaultStrategy: CatalogStrategy = autoAdapter ? "file-sync" : "discovery-refresh";
+        const managedProfile = isCodexDirectProfile(provider, entry);
+        const defaultStrategy: CatalogStrategy = managedProfile ? "inspect-only" : autoAdapter ? "file-sync" : "discovery-refresh";
 
         // Strategy precedence: explicit `strategy` override > legacy explicit `sourceFormat`/`sourcePath` > defaultStrategy.
         let strategy: CatalogStrategy;
         let strategyOrigin: SyncProviderStatus["strategyOrigin"];
-        if (pref?.strategy !== undefined) {
+        if (managedProfile) {
+          strategy = "inspect-only";
+          strategyOrigin = "auto";
+        } else if (pref?.strategy !== undefined) {
           strategy = pref.strategy;
           strategyOrigin = "override";
         } else if (overrideFormatId !== undefined || overridePath !== undefined) {
@@ -366,6 +371,7 @@ export function createSourceRegistry(
             strategy,
             defaultStrategy,
             strategyOrigin,
+            ...(managedProfile ? { managedByCodexDirect: true } : {}),
             ...(sourceFormat !== undefined ? { sourceFormat } : {}),
             sourceFormatOrigin,
             sourceOrigin,

@@ -149,11 +149,12 @@ export function deriveWorkspaceRoster(
     const effectiveSourceFormat = pref?.sourceFormat ?? status.sourceFormat;
     const effectiveSourcePath = pref?.sourcePath;
 
-    const effectiveStrategy: CatalogStrategy =
-      pref?.strategy ??
-      (pref?.sourceFormat !== undefined || pref?.sourcePath !== undefined
-        ? "file-sync"
-        : status.strategy);
+    const effectiveStrategy: CatalogStrategy = status.managedByCodexDirect
+      ? status.strategy
+      : pref?.strategy ??
+        (pref?.sourceFormat !== undefined || pref?.sourcePath !== undefined
+          ? "file-sync"
+          : status.strategy);
 
     const effectiveRefreshIntervalSecValue = preferences
       ? effectiveRefreshIntervalSec(preferences, provider)

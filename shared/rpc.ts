@@ -63,6 +63,7 @@ export const ProviderBindingStatusSchema = z.object({
   strategy: z.enum(CATALOG_STRATEGIES),
   defaultStrategy: z.enum(CATALOG_STRATEGIES),
   strategyOrigin: z.enum(["override", "auto"]),
+  managedByCodexDirect: z.boolean().optional(),
   sourceFormat: sourceFormatIdSchema.optional(),
   sourceFormatOrigin: z.enum(["override", "auto", "none"]),
   sourceOrigin: z.enum(["provider", "daemon", "default", "override", "unresolved", "none"]),
@@ -271,6 +272,12 @@ export const applyCatalogEditsRpc = defineRpc({
     restoreModels: z.array(PaseoModelSchema).optional(),
   }),
   output: SyncProviderResultSchema,
+});
+
+export const resolveCodexDirectCatalogRpc = defineRpc({
+  name: "model-sync.resolve-codex-direct-catalog-v1",
+  input: z.object({ models: z.array(PaseoModelSchema).max(1000) }),
+  output: z.object({ models: z.array(PaseoModelSchema) }),
 });
 
 export const ModelsDevSearchOkSchema = z.object({

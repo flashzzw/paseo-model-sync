@@ -106,6 +106,7 @@ export interface CoordinatorPorts {
   readSettings(): Promise<CoordinatorSettingsState>;
   subscribeSettings(listener: (state: CoordinatorSettingsState) => void): () => void;
   withBackgroundPaseo<T>(work: (paseo: CoordinatorPaseo) => Promise<T>): Promise<T>;
+  applyCodexDirectCatalog?(): Promise<boolean>;
   registry?: SourceRegistry;
   watch?: typeof watchSourceFiles;
   stamp?: typeof sourceStamp;
@@ -1822,6 +1823,27 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
         }
         if (binding.status.disabledInPaseo) {
           return { status: "skipped", provider, reason: diag("provider_disabled_in_paseo") };
+        }
+
+        if (binding.status.managedByCodexDirect) {
+          let applied: SyncProviderResult;
+          try {
+            if (!ports.applyCodexDirectCatalog) throw new Error("Codex Direct catalog publisher unavailable");
+            const current = readConfiguredModels(config, provider, "models");
+            const written = await ports.applyCodexDirectCatalog();
+            const latest = (await paseo.config.get()).config;
+            const effective = readConfiguredModels(latest, provider, "models") ?? [];
+            const diff = diffModels(current, effective);
+            if (written) catalogVersion += 1;
+            applied = { status: "ok", provider, sources: [], models: diff.models, counts: diff.counts, written };
+          } catch (error) {
+            const code = error instanceof Error && error.message.includes("隐藏了所有模型")
+              ? "empty_source_paused" : "paseo_write_failed";
+            applied = { status: "error", provider, error: diag(code, { provider }) };
+          }
+          recordOutcome(provider, applied, { kind: "sync", written: applied.status === "ok" && applied.written });
+          notifySubscribers();
+          return applied;
         }
 
         const hasResolvableFileSource =

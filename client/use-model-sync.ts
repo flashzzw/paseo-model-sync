@@ -660,6 +660,9 @@ export function useModelSyncController(hostId: string) {
     const saved = await saveProvider(provider, patch);
     if (!saved) return false;
     const row = roster.all.find((item) => item.provider === provider);
+    if (row?.status.managedByCodexDirect && !row.status.disabledInPaseo) {
+      return runApplyCatalogEdits({ provider }, { ignoreSettingsBusy: true });
+    }
     if (row && row.effectiveStrategy === "file-sync" && row.effectiveEnabled && !row.status.disabledInPaseo) {
       // Saving sort/thinking overrides invalidates any prior preview, so route through requestSync
       // with ignoreStaleSaveError (since saveProvider just succeeded) to preserve confirmation safety.

@@ -5,6 +5,7 @@ import type { ModelSourceResult } from "./io";
 
 export interface LaunchEntry {
   label?: unknown;
+  description?: unknown;
   extends?: unknown;
   command?: unknown;
   env?: unknown;

@@ -791,7 +791,7 @@ export function ProviderDetailModal({
                   theme={theme}
                 />
               ) : null}
-              <Badge label={t(`strategies.${row.effectiveStrategy}`)} theme={theme} />
+              <Badge label={row.status.managedByCodexDirect ? t("detail.codexDirectStrategy") : t(`strategies.${row.effectiveStrategy}`)} theme={theme} />
               {row.status.disabledInPaseo ? (
                 <Badge label={t("roster.disabledInPaseoTag")} tone="warning" theme={theme} />
               ) : null}
@@ -895,17 +895,19 @@ export function ProviderDetailModal({
               </SettingsCard>
             ) : null}
 
-            <StrategyConfigBar
-              row={row}
-              formats={formats}
-              platform={platform}
-              defaultRefreshIntervalSec={defaultRefreshIntervalSec}
-              saving={savingThisProvider}
-              disabled={row.status.disabledInPaseo}
-              onSaveSource={onSaveSource}
-              onResetSource={onResetSource}
-              theme={theme}
-            />
+            {!row.status.managedByCodexDirect ? (
+              <StrategyConfigBar
+                row={row}
+                formats={formats}
+                platform={platform}
+                defaultRefreshIntervalSec={defaultRefreshIntervalSec}
+                saving={savingThisProvider}
+                disabled={row.status.disabledInPaseo}
+                onSaveSource={onSaveSource}
+                onResetSource={onResetSource}
+                theme={theme}
+              />
+            ) : null}
 
             {showDefaultModeSection ? (
               <View style={{ gap: 8 }}>
@@ -938,7 +940,10 @@ export function ProviderDetailModal({
             ) : null}
 
             {isInspectOnly && !row.status.disabledInPaseo ? (
-              <Callout message={t("detail.inspectOnlyBanner")} theme={theme} />
+              <Callout
+                message={t(row.status.managedByCodexDirect ? "detail.codexDirectCatalogHint" : "detail.inspectOnlyBanner")}
+                theme={theme}
+              />
             ) : null}
 
             {showRuntimeDiagnostic && row.status.runtime.diagnostic ? (
