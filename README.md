@@ -86,7 +86,8 @@ Every file-sync adapter fails closed when custom wrapper scripts, inline config 
 ## Catalog transforms & session defaults
 
 - **Manual model additions, hiding & `models.dev` lookup**. Add or edit custom models (`customModels`) and hide or restore upstream models (`excludedModels`) on any non-disabled provider. Search the daemon-cached `https://models.dev/` catalog to fill in model IDs, labels, descriptions, and reasoning effort levels (`low`..`max`), or edit those fields manually. For ordinary providers, Model Sync writes the Paseo catalog fields `models` and `additionalModels` and detects drift from external edits.
-- **Codex Direct**. For compatible Codex Direct installations, Model Sync saves and applies model edits through Codex Direct. Codex Direct checks the endpoint and publishes the resulting catalog to Paseo and its own Codex profile. This includes model IDs missing from the endpoint's `/models` response.
+- **Codex Direct**. Model Sync saves model edits and resolves them for Direct, which publishes to Paseo and its Codex profile. **Refresh now** asks Direct to fetch its upstream `/models`, including when a previous failure disabled the provider. Automatic probing stays with Direct; Model Sync does not start a second scheduler or use generic discovery for this provider. Ownership is identified by its stable provider ID, management marker and `extends: "codex"`, independent of the Codex provider name and executable path.
+- **Codex Direct defaults and capabilities**. Choose the default model in the editor and optionally a separate review model in provider details (otherwise it follows the default). An explicitly selected reviewer must remain in the effective catalog. models.dev imports retain context/input/output limits, input/output modalities, tool/attachment flags and prices in saved model metadata, including when reopening the editor. Direct maps supported context/input-modality fields into Codex's runtime catalog; descriptive fields are not treated as gateway capability guarantees. Ordinary Paseo catalog writes and drift checks use only supported picker fields.
 - **Automatic deduplication**: Claude Code deduplicates tier alias / env expansions against explicit `[1m]` picker models (preferring the `[1m]` entry while preserving `isDefault`). All `file-sync` sources also run through exact-ID deduplication and report `dedupedCount` in previews/syncs when duplicates are merged.
 - **Model ordering (`file-sync`)**: Choose `source`, `label-asc`, or `custom` (`modelOrder` with pin-to-top and move up/down controls). `discovery-refresh` providers keep Paseo's native discovery order without writing static `models`.
 - **Per-model default thinking effort**: Click any model's thinking chips in **Current catalog** to set `modelThinkingDefaults[modelId]`. Applied statically to `thinkingOptions[].isDefault` for `file-sync` providers, and dynamically at runtime (composer + `agent.create.before`) for `discovery-refresh` providers.
@@ -109,6 +110,8 @@ Every file-sync adapter fails closed when custom wrapper scripts, inline config 
 | `providers.<id>.modelOrder` | Unset | Ordered model IDs for `modelSortMode: "custom"` (unlisted/new models append in source order). |
 | `providers.<id>.modelThinkingDefaults` | Unset | Map of `modelId -> thinkingOptionId` overriding per-model default thinking effort. |
 | `providers.<id>.defaultModeId` | Unset (follow Paseo default) | Default permission mode ID pre-selected for new sessions on this provider. |
+| `providers.codex-direct.reviewModelId` | Unset (follow selected model) | Optional separate review model for Codex Direct. |
+| `providers.<id>.customModels[].metadata` | Unset | Imported capability and price data retained in plugin settings; passed to Direct through its catalog resolver. |
 
 Settings v1–v5 migrate losslessly to v6:
 - v1–v3 `autoSync` + `dryRun` and legacy top-level provider booleans migrate identically.
@@ -125,6 +128,8 @@ Settings v1–v5 migrate losslessly to v6:
 | `model-sync.preview` | RPC | Read-only diff for one `file-sync` provider or all enabled `file-sync` providers. |
 | `model-sync.sync` | RPC | Applies the full-replacement catalog patch for one `file-sync` provider or all enabled `file-sync` providers. |
 | `model-sync.refresh` | RPC | Triggers `paseo.providers.refresh` for one `discovery-refresh` provider or all enabled `discovery-refresh` providers and returns snapshot diffs. |
+| `model-sync.refresh` with `provider: "codex-direct"` | RPC | Calls `codex-direct.catalog-refresh-v1`, then diffs the catalog published by Direct. Works while Direct is unavailable. |
+| `model-sync.resolve-codex-direct-catalog-v2` | RPC | Applies saved model rules and returns capability metadata and optional `reviewModelId`. The v1 resolver remains available for older Direct installations. |
 | `model-sync.clear-override` | RPC | Clears `models: []` and `additionalModels: []` for a provider (without touching `command` or `env`), verifies read-back, and optionally refreshes dynamic discovery. |
 
 ## Privacy and security
@@ -132,8 +137,10 @@ Settings v1–v5 migrate losslessly to v6:
 - Reads local tool configuration strictly on the daemon host. Never opens credential files (`auth.json`, `.env`, `local-credential`, etc.) and ignores API keys or tokens inside multi-purpose config files.
 - Never modifies `command` or `env` on any Paseo provider.
 - Structured diagnostics (`{ code, params }`) cross the server ↔ client boundary without raw file contents, secrets, or parser excerpts.
-- Sends nothing to external services.
+- models.dev lookup fetches its public catalog on the daemon host, then searches the local cache. Direct refresh delegates the upstream request and authentication to Direct; Model Sync does not receive the upstream key.
 - Background automation connects only to the local daemon for the same Paseo home using verified local transports (loopback TCP, Unix socket, or Windows named pipe).
+
+For paired upgrades, update Model Sync before Codex Direct. Both plugins need the new contracts for manual upstream refresh, imported capabilities and separate review-model selection.
 
 ## Project structure
 

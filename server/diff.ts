@@ -1,6 +1,7 @@
 import {
   countPreviewModels,
   mergeCatalogModels,
+  sameModelMetadata,
   type DiffCounts,
   type ModelDiffField,
   type PaseoModel,
@@ -77,6 +78,7 @@ function changedFields(current: PaseoModel, desired: PaseoModel): ModelDiffField
   if (!sameThinkingOptions(current.thinkingOptions, desired.thinkingOptions)) {
     fields.push("thinkingOptions");
   }
+  if (!sameModelMetadata(current.metadata, desired.metadata)) fields.push("metadata");
   return fields;
 }
 
@@ -85,6 +87,13 @@ function cloneModel(model: PaseoModel): PaseoModel {
   const copy: PaseoModel = { ...model };
   if (model.thinkingOptions !== undefined) {
     copy.thinkingOptions = model.thinkingOptions.map((option) => ({ ...option }));
+  }
+  if (model.metadata !== undefined) {
+    copy.metadata = {
+      ...model.metadata,
+      ...(model.metadata.modalitiesInput ? { modalitiesInput: [...model.metadata.modalitiesInput] } : {}),
+      ...(model.metadata.modalitiesOutput ? { modalitiesOutput: [...model.metadata.modalitiesOutput] } : {}),
+    };
   }
   return copy;
 }

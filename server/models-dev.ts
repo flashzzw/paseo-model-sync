@@ -154,12 +154,7 @@ function sortProviders(providers: ModelsDevProviderOption[]): ModelsDevProviderO
 function hydrateModel(compact: CompactCachedModel): ModelsDevModelSummary {
   return {
     ...compact,
-    suggestedModel: buildSuggestedPaseoModel({
-      id: compact.id,
-      name: compact.name,
-      description: compact.description,
-      effortValues: compact.effortValues,
-    }),
+    suggestedModel: buildSuggestedPaseoModel(compact),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   normalizeSnapshotModels,
   normalizeSnapshotModes,
   parsePaseoModelList,
+  toPaseoCatalog,
   type PaseoModel,
   type ProviderSnapshotLike,
 } from "../shared/model";
@@ -37,6 +38,7 @@ import {
   type SyncProvider,
 } from "../shared/settings";
 import { diffModels, sameModels } from "./diff";
+import type { CodexDirectRefreshResult } from "./codex-direct";
 import { diagnosticError, safeDiagnostic } from "./errors";
 import { sourceStamp, unrefTimer, watchSourceFiles } from "./file-monitor";
 import type { ModelSourceResult } from "./sources/io";
@@ -107,6 +109,7 @@ export interface CoordinatorPorts {
   subscribeSettings(listener: (state: CoordinatorSettingsState) => void): () => void;
   withBackgroundPaseo<T>(work: (paseo: CoordinatorPaseo) => Promise<T>): Promise<T>;
   applyCodexDirectCatalog?(): Promise<boolean>;
+  refreshCodexDirectCatalog?(): Promise<CodexDirectRefreshResult>;
   registry?: SourceRegistry;
   watch?: typeof watchSourceFiles;
   stamp?: typeof sourceStamp;
@@ -560,7 +563,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
       fallback = diag("paseo_read_failed", { provider });
       const current = readConfiguredModels(config, provider, "models");
       const additional = readConfiguredModels(config, provider, "additionalModels") ?? [];
-      const diff = diffModels(current, transformed.models, additional);
+      const diff = diffModels(current, toPaseoCatalog(transformed.models), additional);
       return {
         status: "ok",
         models: diff.next,
@@ -622,13 +625,51 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
   ): Promise<RefreshProviderResult> {
     return runPerProviderRefresh(provider, async (): Promise<RefreshProviderResult> => {
       const preferences = await readPreferencesOrThrow();
-      const { bindings, snapshot: beforeSnapshot } = await readHostState(paseo, preferences);
+      const { config, bindings, snapshot: beforeSnapshot } = await readHostState(paseo, preferences);
       lastAppliedPreferences ??= preferences;
       reconcileWatchers(preferences, bindings, { notify: false });
 
       const binding = bindings.get(provider);
       if (!binding) {
         return { status: "skipped", provider, reason: diag("provider_unavailable_for_sync") };
+      }
+      // Direct keeps its own probe scheduler and publishes a static catalog. Explicit refresh
+      // must work while that publisher has disabled the provider after an upstream failure.
+      if (binding.status.managedByCodexDirect && triggeredBy === "manual") {
+        const state = stateFor(provider);
+        setStatus(state, { phase: "refreshing", diagnostic: undefined });
+        notifySubscribers();
+        try {
+          if (!ports.refreshCodexDirectCatalog) throw new Error("Codex Direct refresh is unavailable");
+          const before = readConfiguredModels(config, provider, "models") ?? [];
+          const refreshed = await ports.refreshCodexDirectCatalog();
+          if (!refreshed.available) throw new Error("Codex Direct upstream is unavailable");
+          const latest = (await paseo.config.get()).config;
+          const after = readConfiguredModels(latest, provider, "models") ?? [];
+          const diff = diffModels(before, after);
+          if (!sameModels(before, after)) catalogVersion += 1;
+          const at = timestamp();
+          const result: RefreshOkResult = {
+            status: "ok", provider, models: diff.models, counts: diff.counts,
+            ...(diff.reordered ? { reordered: true } : {}), triggeredBy,
+          };
+          recordCachedResult(provider, { kind: "refresh", at, result });
+          setStatus(state, {
+            phase: "refreshed", diagnostic: undefined, counts: diff.counts,
+            lastCheckedAt: at, lastRefreshedAt: at,
+          });
+          notifySubscribers();
+          return result;
+        } catch {
+          const at = timestamp();
+          const result: RefreshProviderResult = {
+            status: "error", provider, error: diag("codex_direct_refresh_failed"),
+          };
+          recordCachedResult(provider, { kind: "refresh", at, result });
+          setStatus(state, { phase: "error", diagnostic: result.error, lastCheckedAt: at });
+          notifySubscribers();
+          return result;
+        }
       }
       if (binding.status.disabledInPaseo) {
         return { status: "skipped", provider, reason: diag("provider_disabled_in_paseo") };
@@ -1909,7 +1950,7 @@ export function createSyncCoordinator(ports: CoordinatorPorts): SyncCoordinator 
           }
 
           fallback = diag("paseo_read_failed", { provider });
-          const diff = diffModels(current, transformed.models, additional);
+          const diff = diffModels(current, toPaseoCatalog(transformed.models), additional);
           const prepared: Extract<PreparedProvider, { status: "ok" }> = {
             status: "ok",
             models: diff.next,

@@ -46,6 +46,7 @@ export const DIAGNOSTIC_CODES = [
   "paseo_readback_mismatch",
   "paseo_refresh_failed",
   "paseo_refresh_error",
+  "codex_direct_refresh_failed",
   "clear_override_failed",
   "models_dev_fetch_failed",
   "models_dev_invalid_payload",

@@ -23,6 +23,7 @@ import {
 import { messages } from "../messages";
 import type { InspectorTab, PendingSyncConfirmation, ProviderSourcePatch } from "../use-model-sync";
 import {
+  canManuallyRefreshProvider,
   resolveProviderLabel,
   shouldAutoExpandSourcePanel,
   validateOverridePathHint,
@@ -35,6 +36,7 @@ import { ActionButton, Badge, Callout, MONOSPACE_FONT, StatusDot } from "./ui";
 const AUTO_VALUE = "__auto__";
 const FOLLOW_GLOBAL_INTERVAL = "__global__";
 const FOLLOW_BUILTIN_MODE = "__builtin__";
+const FOLLOW_DEFAULT_MODEL = "__default_model__";
 const REFRESH_INTERVAL_PRESETS = [0, 60, 300, 900, 1800, 3600] as const;
 
 function isElevatedModeId(modeId: string | undefined): boolean {
@@ -676,6 +678,8 @@ export function ProviderDetailModal({
   const isFileSync = row?.effectiveStrategy === "file-sync";
   const isDiscovery = row?.effectiveStrategy === "discovery-refresh";
   const isInspectOnly = row?.effectiveStrategy === "inspect-only";
+  const isDirect = row?.status.managedByCodexDirect === true;
+  const canManualRefresh = canManuallyRefreshProvider(row);
   const canToggle =
     Boolean(row) &&
     !row!.status.disabledInPaseo &&
@@ -694,8 +698,7 @@ export function ProviderDetailModal({
 
   const showRuntimeDiagnostic =
     Boolean(row) &&
-    row!.effectiveEnabled &&
-    !row!.status.disabledInPaseo &&
+    (isDirect || (row!.effectiveEnabled && !row!.status.disabledInPaseo)) &&
     row!.status.runtime.diagnostic !== undefined &&
     !(
       row!.effectiveStaticOverrideMasking &&
@@ -946,6 +949,26 @@ export function ProviderDetailModal({
               />
             ) : null}
 
+            {isDirect ? (
+              <SettingsCard>
+                <SettingsSelect
+                  label={t("detail.reviewModelLabel")}
+                  hint={t("detail.reviewModelHint")}
+                  value={row.effectiveReviewModelId ?? FOLLOW_DEFAULT_MODEL}
+                  options={[
+                    { label: t("detail.reviewModelFollowDefault"), value: FOLLOW_DEFAULT_MODEL },
+                    ...(row.catalog?.effectiveModels ?? []).map((model) => ({ label: model.label, value: model.id })),
+                    ...(row.effectiveReviewModelId && !row.catalog?.effectiveModels.some((model) => model.id === row.effectiveReviewModelId)
+                      ? [{ label: row.effectiveReviewModelId, value: row.effectiveReviewModelId }] : []),
+                  ]}
+                  disabled={settingsBusy || savingThisProvider || operationBusy}
+                  onValueChange={(value) => {
+                    void onSaveAndSync({ reviewModelId: value === FOLLOW_DEFAULT_MODEL ? null : value });
+                  }}
+                />
+              </SettingsCard>
+            ) : null}
+
             {showRuntimeDiagnostic && row.status.runtime.diagnostic ? (
               <Callout
                 tone={row.status.runtime.phase === "paused" ? "warning" : "danger"}
@@ -1088,14 +1111,14 @@ export function ProviderDetailModal({
                     theme={theme}
                   />
                 </View>
-              ) : isDiscovery && !row.status.disabledInPaseo ? (
+              ) : canManualRefresh ? (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <ActionButton
                     icon="refresh-cw"
                     label={refreshPending ? t("detail.refreshingNow") : t("detail.refreshNow")}
                     variant="primary"
                     compact
-                    disabled={!row.effectiveEnabled || operationBusy || settingsBusy}
+                    disabled={operationBusy || settingsBusy}
                     busy={refreshPending}
                     accessibilityLabel={t("a11y.providerAction", {
                       action: t("detail.refreshNow"),
@@ -1148,11 +1171,9 @@ export function ProviderDetailModal({
                 onPreview={onPreview}
                 onSync={() => onSync()}
                 canRefresh={
-                  isDiscovery &&
-                  row.effectiveEnabled &&
+                  canManualRefresh &&
                   !operationBusy &&
-                  !settingsBusy &&
-                  !row.status.disabledInPaseo
+                  !settingsBusy
                 }
                 refreshPending={refreshPending}
                 onRefresh={onRefresh}
@@ -1189,11 +1210,9 @@ export function ProviderDetailModal({
                   !row.status.disabledInPaseo
                 }
                 canRefresh={
-                  isDiscovery &&
-                  row.effectiveEnabled &&
+                  canManualRefresh &&
                   !operationBusy &&
-                  !settingsBusy &&
-                  !row.status.disabledInPaseo
+                  !settingsBusy
                 }
                 previewPending={previewPending}
                 syncPending={syncPending}

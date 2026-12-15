@@ -21,6 +21,7 @@ import {
 } from "../client/format";
 import { messages } from "../client/messages";
 import {
+  canManuallyRefreshProvider,
   deriveWorkspaceRoster,
   evaluateSyncConfirmation,
   filterDiffModels,
@@ -735,5 +736,22 @@ describe("workspace-state pure projections (4 groups + dual strategy)", () => {
       outdatedCustomIds: [],
       presentExcludedIds: ["gpt-5.3-codex"],
     });
+  });
+
+  it("allows explicit Direct refresh while unavailable without enabling background discovery", () => {
+    const snapshot: StatusSnapshot = {
+      version: "0.7.0", platform: "win32", autoSyncMode: "off",
+      autoRefreshEnabled: true, defaultRefreshIntervalSec: 300, catalogVersion: 0, formats: [],
+      providers: [providerStatus({
+        provider: "codex-direct", managedByCodexDirect: true, disabledInPaseo: true,
+        strategy: "inspect-only", defaultStrategy: "inspect-only", refreshable: true,
+      })],
+    };
+    const prefs = modelSyncSettings.schema.parse({ providers: { "codex-direct": { reviewModelId: "review" } } });
+    const roster = deriveWorkspaceRoster(snapshot, prefs, {}, {});
+    expect(canManuallyRefreshProvider(roster.all[0])).toBe(true);
+    expect(roster.all[0]?.effectiveReviewModelId).toBe("review");
+    expect(roster.activeDiscoveryRefreshIds).toEqual([]);
+    expect(canManuallyRefreshProvider(undefined)).toBe(false);
   });
 });

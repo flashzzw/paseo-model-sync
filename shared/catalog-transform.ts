@@ -45,6 +45,7 @@ function sameManualModelShape(current: PaseoModel, desired: PaseoModel): boolean
     current.label === desired.label &&
     (current.description ?? undefined) === (desired.description ?? undefined) &&
     (desired.isDefault !== true || current.isDefault === true) &&
+    // Capabilities are not part of Paseo's live picker schema.
     sameThinkingList(current.thinkingOptions, desired.thinkingOptions)
   );
 }
@@ -126,7 +127,7 @@ export function applyManualCatalogEdits(
 
 /**
  * Deduplicates models by exact `id`, keeping first-seen order while merging `isDefault`
- * and filling missing metadata (`description`, `thinkingOptions`) from duplicate entries.
+ * and filling missing descriptions, thinking options, and capability fields from duplicates.
  */
 export function deduplicateCatalogModels(
   rawModels: readonly PaseoModel[],
@@ -160,6 +161,12 @@ export function deduplicateCatalogModels(
       ...(mergedDescription !== undefined ? { description: mergedDescription } : {}),
       ...(mergedDefault ? { isDefault: true } : {}),
       ...(mergedThinking !== undefined ? { thinkingOptions: mergedThinking } : {}),
+      ...(existing.metadata || model.metadata ? {
+        metadata: {
+          ...model.metadata,
+          ...Object.fromEntries(Object.entries(existing.metadata ?? {}).filter(([, value]) => value !== undefined)),
+        },
+      } : {}),
     };
   }
 

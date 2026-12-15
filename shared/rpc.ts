@@ -280,6 +280,15 @@ export const resolveCodexDirectCatalogRpc = defineRpc({
   output: z.object({ models: z.array(PaseoModelSchema) }),
 });
 
+export const resolveCodexDirectCatalogV2Rpc = defineRpc({
+  name: "model-sync.resolve-codex-direct-catalog-v2",
+  input: z.object({ models: z.array(PaseoModelSchema).max(1000) }),
+  output: z.object({
+    models: z.array(PaseoModelSchema),
+    reviewModelId: z.string().min(1).optional(),
+  }),
+});
+
 export const ModelsDevSearchOkSchema = z.object({
   ok: z.literal(true),
   items: z.array(ModelsDevModelSummarySchema),

@@ -42,6 +42,7 @@ export interface ProviderRowViewModel {
   readonly effectiveModelOrder?: readonly string[];
   readonly effectiveModelThinkingDefaults?: Readonly<Record<string, string>>;
   readonly effectiveDefaultModeId?: string;
+  readonly effectiveReviewModelId?: string;
   readonly effectiveCustomModels: readonly PaseoModel[];
   readonly effectiveExcludedModels: readonly PaseoModel[];
   readonly manualCatalogDrift: ManualCatalogDrift;
@@ -63,6 +64,13 @@ export interface WorkspaceRoster {
   readonly activeDiscoveryRefreshIds: SyncProvider[];
   readonly maskedProviders: ProviderRowViewModel[];
   readonly totalEffectiveModels: number;
+}
+
+/** Direct can recover its unavailable upstream through an explicit refresh. */
+export function canManuallyRefreshProvider(row: ProviderRowViewModel | undefined): boolean {
+  return Boolean(row?.status.refreshable &&
+    (row.status.managedByCodexDirect ||
+      (row.effectiveStrategy === "discovery-refresh" && row.effectiveEnabled && !row.status.disabledInPaseo)));
 }
 
 export interface PendingBatchPreview {
@@ -165,6 +173,7 @@ export function deriveWorkspaceRoster(
     const effectiveModelOrder = pref?.modelOrder;
     const effectiveModelThinkingDefaults = pref?.modelThinkingDefaults;
     const effectiveDefaultModeId = pref?.defaultModeId;
+    const effectiveReviewModelId = pref?.reviewModelId;
     const effectiveCustomModels = pref?.customModels ?? [];
     const effectiveExcludedModels = pref?.excludedModels ?? [];
     const effectiveSyncable =
@@ -254,6 +263,7 @@ export function deriveWorkspaceRoster(
       effectiveModelOrder,
       effectiveModelThinkingDefaults,
       effectiveDefaultModeId,
+      effectiveReviewModelId,
       effectiveCustomModels,
       effectiveExcludedModels,
       manualCatalogDrift,

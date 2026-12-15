@@ -104,6 +104,7 @@ export function ModelEditorPanel({
   });
   const [customEffortInput, setCustomEffortInput] = useState("");
   const [selectedMetadata, setSelectedMetadata] = useState<ModelsDevModelSummary | null>(null);
+  const [draftMetadata, setDraftMetadata] = useState(initialModel?.metadata);
 
   const runSearch = async (options?: { forceRefresh?: boolean; query?: string; providerId?: string }) => {
     const seq = ++searchSeqRef.current;
@@ -173,6 +174,7 @@ export function ModelEditorPanel({
     setDraftDescription(suggested.description ?? "");
     setDraftEfforts(efforts);
     setDraftDefaultEffort(defaultEff);
+    setDraftMetadata(suggested.metadata);
     setFormRevision((rev) => rev + 1);
   }
 
@@ -229,6 +231,7 @@ export function ModelEditorPanel({
       ...(draftDescription.trim() ? { description: draftDescription.trim() } : {}),
       ...(draftIsDefault ? { isDefault: true } : {}),
       ...(thinkingOptions ? { thinkingOptions } : {}),
+      ...(draftMetadata ? { metadata: draftMetadata } : {}),
     };
     const ok = await onSave(nextModel, initialModel?.id);
     if (ok) {

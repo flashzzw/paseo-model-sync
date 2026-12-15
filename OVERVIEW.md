@@ -18,6 +18,7 @@ Open **Settings → Plugins → Model Sync → Sync Settings** to browse agents 
 - **Model ordering**: For `file-sync` providers, switch between **Source**, **Name A–Z**, or **Custom** order with pin-to-top and move up/down controls, with separate **Save order** and **Save & sync** actions.
 - **Per-model default thinking effort**: Click any model's thinking chip directly in **Current catalog** to customize its default effort. Applied statically to `thinkingOptions[].isDefault` for `file-sync` providers and at runtime (composer + `agent.create.before`) for `discovery-refresh` providers without writing static overrides.
 - **Per-provider new-session default permission mode**: Choose a default mode per provider from the modes reported by Paseo (or follow Paseo's built-in default). Pre-selected in new-session composers and applied via `agent.create.before` when unspecified; explicit user or caller choices always win.
+- **Codex Direct integration**: Refresh the upstream catalog from Model Sync, even after Direct temporarily disables its provider. Direct retains its own background probe schedule and credentials. Set the default and optional review model here; imported models.dev capabilities survive saving and editing and are passed to Direct for its Codex runtime catalog. Upgrade Model Sync before Direct when updating both.
 
 ## Background automation
 

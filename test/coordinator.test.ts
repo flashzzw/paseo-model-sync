@@ -126,6 +126,43 @@ async function flush(ms = 40): Promise<void> {
 }
 
 describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
+  it("publishes only picker fields and stays synced when Paseo strips capability metadata", async () => {
+    const dir = await makeTempDir();
+    const model = { id: "custom", label: "Custom", metadata: { contextLimit: 200_000, modalitiesInput: ["text"] } };
+    const settings = new FakeSettingsStore({
+      autoSyncMode: "off",
+      providers: { codex: { customModels: [model] } },
+    });
+    const paseo = new FakePaseo({ providers: { codex: { models: [] } } });
+    const originalPatch = paseo.api.config.patch;
+    paseo.api.config.patch = async (patch) => {
+      await originalPatch(patch);
+      for (const entry of Object.values(paseo.config.providers ?? {})) {
+        if (Array.isArray(entry.models)) {
+          entry.models = (entry.models as PaseoModel[]).map(({ metadata: _metadata, ...picker }) => picker);
+        }
+      }
+      return { config: structuredClone(paseo.config) };
+    };
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read,
+      subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: (work) => work(paseo.api),
+      home: () => dir, platform: "linux", env: {},
+    });
+    try {
+      expect(await coordinator.applyCatalogEdits(paseo.api, { provider: "codex" }))
+        .toMatchObject({ status: "ok", written: true });
+      expect(paseo.patches[0]?.providers.codex?.models).toEqual([{ id: "custom", label: "Custom" }]);
+      expect(await coordinator.applyCatalogEdits(paseo.api, { provider: "codex" }))
+        .toMatchObject({ status: "ok", written: false, counts: { changed: 0 } });
+      expect(settings.state.status === "ready" && settings.state.values.providers.codex?.customModels)
+        .toEqual([model]);
+    } finally {
+      await coordinator.dispose();
+    }
+  });
+
   it("previews read-only, caches lastResults, pushes live snapshots, and manual sync applies even when autoSyncMode is off", async () => {
     const dir = await makeTempDir();
     const claudeFile = join(dir, "claude-settings.json");
@@ -1180,5 +1217,56 @@ describe("SyncCoordinator (pure injected ports, zero vi.mock)", () => {
     expect(secondSync.results[0]).toMatchObject({ status: "ok", written: false });
 
     await coordinator.dispose();
+  });
+});
+
+describe("Codex Direct manual upstream refresh", () => {
+  it("refreshes through Direct even while unavailable and reads the newly published catalog", async () => {
+    const settings = new FakeSettingsStore({ autoRefreshEnabled: true });
+    const paseo = new FakePaseo({ providers: { "codex-direct": {
+      extends: "codex", enabled: false, description: "Managed by the Codex Direct plugin",
+      command: ["C:\\Tools\\codex.exe", "-c", 'model_provider="OpenAI"'], models: [],
+    } } });
+    let refreshes = 0;
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read, subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: async (work) => work(paseo.api),
+      refreshCodexDirectCatalog: async () => {
+        refreshes += 1;
+        paseo.config.providers!["codex-direct"]!.enabled = true;
+        paseo.config.providers!["codex-direct"]!.models = [{ id: "new", label: "New", isDefault: true }];
+        return { available: true, error: null, models: [{ id: "new", label: "New" }] };
+      },
+    });
+    try {
+      coordinator.start();
+      await flush();
+      expect(refreshes).toBe(0);
+      const result = await coordinator.refresh(paseo.api, { provider: "codex-direct" });
+      expect(result.results).toMatchObject([{ status: "ok", provider: "codex-direct", counts: { added: 1 }, triggeredBy: "manual" }]);
+      expect(refreshes).toBe(1);
+      expect(paseo.refreshCalls).toEqual([]);
+      expect(paseo.patches).toEqual([]);
+      expect((await coordinator.status(paseo.api)).providers.find(p => p.provider === "codex-direct")?.runtime.phase).toBe("refreshed");
+      await flush();
+      expect(refreshes).toBe(1);
+    } finally { await coordinator.dispose(); }
+  });
+
+  it("reports a failed upstream refresh without falling back to generic discovery", async () => {
+    const settings = new FakeSettingsStore();
+    const paseo = new FakePaseo({ providers: { "codex-direct": {
+      extends: "codex", description: "Managed by the Codex Direct plugin", command: ["codex"],
+    } } });
+    const coordinator = createSyncCoordinator({
+      readSettings: settings.read, subscribeSettings: settings.subscribe,
+      withBackgroundPaseo: async (work) => work(paseo.api),
+      refreshCodexDirectCatalog: async () => ({ available: false, error: "Upstream unavailable", models: [] }),
+    });
+    try {
+      const result = await coordinator.refresh(paseo.api, { provider: "codex-direct" });
+      expect(result.results).toMatchObject([{ status: "error", provider: "codex-direct", error: { code: "codex_direct_refresh_failed" } }]);
+      expect(paseo.refreshCalls).toEqual([]);
+    } finally { await coordinator.dispose(); }
   });
 });

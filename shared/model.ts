@@ -7,16 +7,47 @@ export const PaseoThinkingOptionSchema = z.object({
   isDefault: z.boolean().optional(),
 });
 
+// These values describe the model, not the availability or capabilities of a gateway.
+export const ModelMetadataSchema = z.object({
+  contextLimit: z.number().int().positive().optional(),
+  inputLimit: z.number().int().positive().optional(),
+  outputLimit: z.number().int().positive().optional(),
+  modalitiesInput: z.array(z.string().min(1)).optional(),
+  modalitiesOutput: z.array(z.string().min(1)).optional(),
+  toolCall: z.boolean().optional(),
+  attachment: z.boolean().optional(),
+  costInput: z.number().nonnegative().optional(),
+  costOutput: z.number().nonnegative().optional(),
+});
+export type ModelMetadata = z.output<typeof ModelMetadataSchema>;
+
+/** Field order is normalized by the schema; optional/missing keys compare equally. */
+export function sameModelMetadata(left: ModelMetadata | undefined, right: ModelMetadata | undefined): boolean {
+  return JSON.stringify(ModelMetadataSchema.parse(left ?? {})) === JSON.stringify(ModelMetadataSchema.parse(right ?? {}));
+}
+
 export const PaseoModelSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   description: z.string().optional(),
   isDefault: z.boolean().optional(),
   thinkingOptions: z.array(PaseoThinkingOptionSchema).optional(),
+  metadata: ModelMetadataSchema.optional(),
 });
 
 export type PaseoModel = z.output<typeof PaseoModelSchema>;
 export type PaseoThinkingOption = z.output<typeof PaseoThinkingOptionSchema>;
+
+/** Paseo's provider schema accepts picker fields only; capabilities stay in plugin settings. */
+export function toPaseoCatalog(models: readonly PaseoModel[]): PaseoModel[] {
+  return models.map(({ metadata: _metadata, ...picker }) => picker);
+}
+
+/** Reattach saved capabilities when the editor opens a metadata-free live picker entry. */
+export function restoreModelMetadata(model: PaseoModel, savedModels: readonly PaseoModel[]): PaseoModel {
+  const metadata = savedModels.find((saved) => saved.id === model.id)?.metadata ?? model.metadata;
+  return metadata ? { ...model, metadata } : model;
+}
 
 export const STANDARD_EFFORT_VALUES = [
   "none",
@@ -62,6 +93,7 @@ export interface SnapshotModelLike {
   readonly isDefault?: boolean;
   readonly defaultThinkingOptionId?: string;
   readonly thinkingOptions?: readonly SnapshotThinkingOptionLike[];
+  readonly metadata?: ModelMetadata;
 }
 
 export const ProviderModeSchema = z.object({
@@ -92,7 +124,7 @@ export interface ProviderSnapshotLike {
   readonly entries?: readonly SnapshotEntryLike[];
 }
 
-export const MODEL_DIFF_FIELDS = ["label", "description", "isDefault", "thinkingOptions"] as const;
+export const MODEL_DIFF_FIELDS = ["label", "description", "isDefault", "thinkingOptions", "metadata"] as const;
 export type ModelDiffField = (typeof MODEL_DIFF_FIELDS)[number];
 
 export const MODEL_CHANGE_KINDS = ["added", "changed", "unchanged", "removed"] as const;
@@ -215,6 +247,7 @@ export function normalizeSnapshotModels(
             : {}),
       }));
     }
+    const metadata = ModelMetadataSchema.safeParse(raw.metadata);
 
     result.push({
       id: raw.id,
@@ -222,6 +255,7 @@ export function normalizeSnapshotModels(
       ...(raw.description !== undefined ? { description: raw.description } : {}),
       ...(raw.isDefault !== undefined ? { isDefault: raw.isDefault } : {}),
       ...(thinkingOptions ? { thinkingOptions } : {}),
+      ...(metadata.success ? { metadata: metadata.data } : {}),
     });
   }
   return result;

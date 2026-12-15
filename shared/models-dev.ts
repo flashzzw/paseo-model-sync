@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { effortLabel, PaseoModelSchema, type PaseoModel, type PaseoThinkingOption } from "./model";
+import {
+  effortLabel,
+  ModelMetadataSchema,
+  PaseoModelSchema,
+  type ModelMetadata,
+  type PaseoModel,
+  type PaseoThinkingOption,
+} from "./model";
 
 export const MODELS_DEV_API_URL = "https://models.dev/api.json";
 
@@ -81,7 +88,7 @@ export function buildThinkingOptionsFromEfforts(
 /**
  * Maps a compact models.dev model record into a Paseo-compatible `PaseoModel` entry.
  */
-export function buildSuggestedPaseoModel(entry: {
+export function buildSuggestedPaseoModel(entry: ModelMetadata & {
   readonly id: string;
   readonly name?: string;
   readonly description?: string;
@@ -93,11 +100,13 @@ export function buildSuggestedPaseoModel(entry: {
   const thinkingOptions = entry.effortValues?.length
     ? buildThinkingOptionsFromEfforts(entry.effortValues)
     : undefined;
+  const metadata = ModelMetadataSchema.parse(entry);
   return {
     id,
     label,
     ...(description ? { description } : {}),
     ...(thinkingOptions ? { thinkingOptions } : {}),
+    ...(Object.values(metadata).some((value) => value !== undefined) ? { metadata } : {}),
   };
 }
 

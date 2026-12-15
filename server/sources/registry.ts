@@ -305,7 +305,7 @@ export function createSourceRegistry(
         }
 
         const syncable = strategy === "file-sync" && sourceFormatOrigin !== "none";
-        const refreshable = strategy === "discovery-refresh";
+        const refreshable = managedProfile || strategy === "discovery-refresh";
 
         const watchInfo =
           strategy === "discovery-refresh"

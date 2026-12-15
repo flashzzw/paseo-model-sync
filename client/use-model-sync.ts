@@ -44,6 +44,7 @@ import {
 } from "./format";
 import { messages } from "./messages";
 import {
+  canManuallyRefreshProvider,
   deriveWorkspaceRoster,
   evaluateSyncConfirmation,
   mergeServerCachedResults,
@@ -84,6 +85,8 @@ export interface ProviderSourcePatch {
   modelThinkingDefaults?: Record<string, string> | null;
   /** Pass `null` to follow Paseo's built-in default mode. */
   defaultModeId?: string | null;
+  /** Codex Direct reviewer; null follows the selected default model. */
+  reviewModelId?: string | null;
   /** Pass `null` or `[]` to clear manually added/customized models. */
   customModels?: PaseoModel[] | null;
   /** Pass `null` or `[]` to clear hidden/excluded models. */
@@ -565,6 +568,11 @@ export function useModelSyncController(hostId: string) {
         delete nextProvider.defaultModeId;
       }
     }
+    if (patch.reviewModelId !== undefined) {
+      const value = patch.reviewModelId?.trim();
+      if (value) nextProvider.reviewModelId = value;
+      else delete nextProvider.reviewModelId;
+    }
     if (patch.customModels !== undefined) {
       if (patch.customModels === null || patch.customModels.length === 0) {
         delete nextProvider.customModels;
@@ -621,6 +629,7 @@ export function useModelSyncController(hostId: string) {
       nextProvider.modelOrder === undefined &&
       nextProvider.modelThinkingDefaults === undefined &&
       nextProvider.defaultModeId === undefined &&
+      nextProvider.reviewModelId === undefined &&
       nextProvider.customModels === undefined &&
       nextProvider.excludedModels === undefined
     ) {
@@ -643,6 +652,7 @@ export function useModelSyncController(hostId: string) {
         patch.modelSortMode !== undefined ||
         patch.modelOrder !== undefined ||
         patch.modelThinkingDefaults !== undefined ||
+        patch.reviewModelId !== undefined ||
         patch.customModels !== undefined ||
         patch.excludedModels !== undefined)
     ) {
@@ -900,8 +910,10 @@ export function useModelSyncController(hostId: string) {
     }
     if (provider) {
       const row = roster.all.find((item) => item.provider === provider);
-      if (!row || !row.effectiveEnabled || row.status.disabledInPaseo) return;
-      if (kind === "refresh" && row.effectiveStrategy !== "discovery-refresh") return;
+      if (!row) return;
+      if (kind === "refresh") {
+        if (!canManuallyRefreshProvider(row)) return;
+      } else if (!row.effectiveEnabled || row.status.disabledInPaseo) return;
       if ((kind === "preview" || kind === "sync") && row.effectiveStrategy !== "file-sync") return;
     } else if (kind === "refresh") {
       if (roster.activeDiscoveryRefreshIds.length === 0) return;

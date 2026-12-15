@@ -193,6 +193,15 @@ describe("server/models-dev service", () => {
     expect(
       first.items[0]?.suggestedModel.thinkingOptions?.find((o) => o.isDefault)?.id,
     ).toBe("medium");
+    expect(first.items[0]?.suggestedModel.metadata).toEqual({
+      contextLimit: 1_050_000,
+      inputLimit: 922_000,
+      outputLimit: 128_000,
+      costInput: 8,
+      costOutput: 40,
+      modalitiesInput: ["text", "image"],
+      modalitiesOutput: ["text"],
+    });
     expect(first.totalModels).toBe(4);
 
     // Disk cache should be written cleanly.
@@ -218,6 +227,8 @@ describe("server/models-dev service", () => {
     const fromDisk = await service2.search({ provider: "openai", limit: 10 });
     expect(fromDisk.ok).toBe(true);
     expect(fetchCount).toBe(1);
+    expect(fromDisk.ok && fromDisk.items.find((item) => item.id === "gpt-6.3-astra")?.suggestedModel.metadata)
+      .toEqual(first.items[0]?.suggestedModel.metadata);
   });
 
   it("supports ETag 304 on forceRefresh and deduplicates concurrent fetches (single-flight)", async () => {

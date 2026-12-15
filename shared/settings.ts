@@ -43,6 +43,7 @@ const providerPreferencesSchema = z.object({
   modelOrder: z.array(nonEmptyTrimmedStringSchema).optional(),
   modelThinkingDefaults: z.record(nonEmptyTrimmedStringSchema, nonEmptyTrimmedStringSchema).optional(),
   defaultModeId: nonEmptyTrimmedStringSchema.optional(),
+  reviewModelId: nonEmptyTrimmedStringSchema.optional(),
   customModels: z.array(PaseoModelSchema).optional(),
   excludedModels: z.array(PaseoModelSchema).optional(),
 });
@@ -186,6 +187,11 @@ export function migratePreferences(raw: unknown): ModelSyncPreferences {
         } else {
           delete cloned.defaultModeId;
         }
+      }
+      if (cloned.reviewModelId !== undefined) {
+        const value = typeof cloned.reviewModelId === "string" ? cloned.reviewModelId.trim() : "";
+        if (value) cloned.reviewModelId = value;
+        else delete cloned.reviewModelId;
       }
       const customModels = normalizeModelList(cloned.customModels, false);
       if (customModels.length > 0) {

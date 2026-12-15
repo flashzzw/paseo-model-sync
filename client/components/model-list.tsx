@@ -10,6 +10,7 @@ import {
 } from "../../shared/catalog-transform";
 import {
   hasPreviewChanges,
+  restoreModelMetadata,
   type ModelDiffField,
   type PaseoModel,
   type PreviewModel,
@@ -804,7 +805,7 @@ export function CurrentCatalogView({
           : t("catalog.emptyHint");
 
   const emptyAction =
-    strategy === "discovery-refresh" && canRefresh
+    canRefresh
       ? {
           label: refreshPending ? t("detail.refreshingNow") : t("catalog.runRefreshAction"),
           icon: "refresh-cw" as const,
@@ -835,7 +836,7 @@ export function CurrentCatalogView({
         provider={catalog.provider}
         baseProvider={baseProvider}
         strategy={strategy}
-        initialModel={editorState.mode === "edit" ? editorState.model : undefined}
+        initialModel={editorState.mode === "edit" ? restoreModelMetadata(editorState.model, customModels) : undefined}
         existingModelIds={existingModelIds}
         locale={locale}
         busy={manualEditBusy}

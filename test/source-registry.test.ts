@@ -424,3 +424,21 @@ describe("SourceRegistry (dual-strategy)", () => {
     ]);
   });
 });
+
+it("offers manual refresh for owned Direct providers without starting a discovery watcher", () => {
+  const bindings = createSourceRegistry().resolveProviders({
+    preferences: modelSyncSettings.schema.parse({ autoRefreshEnabled: true }),
+    configProviders: {
+      "codex-direct": {
+        extends: "codex", enabled: false,
+        description: "Managed by the Codex Direct plugin",
+        command: ["C:\\Tools\\codex.exe", "-c", 'model_provider="OpenAI"'],
+        models: [{ id: "existing", label: "Existing" }],
+      },
+    },
+  });
+  expect(bindings.get("codex-direct")?.status).toMatchObject({
+    managedByCodexDirect: true, strategy: "inspect-only", refreshable: true,
+    staticOverrideMasking: false, watchPaths: [],
+  });
+});
